@@ -643,6 +643,9 @@ declare module 'orca' {
     'task.runHere': { input: LaunchRequest; output: ActionResult }
     'starts.load': { input: { projectId: string }; output: StartsResult }
     'worktree.open': { input: { worktreeId: string }; output: ActionResult }
+    /** Opens a task's URL in Orca's browser instead of the system one: the panel API has only
+     *  `shell.openExternal`, which always uses the default browser. */
+    'url.open': { input: { url: string }; output: ActionResult }
     /** Kickoff's version, for the line under Project settings, and whether it is a development
      *  plugin. null when its manifest can't be read or has no version: the worker logs why. */
     'about.load': { input: {}; output: About | null }

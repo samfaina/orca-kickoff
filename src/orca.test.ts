@@ -2,6 +2,7 @@ import { assert, test } from 'orca/testing'
 import { CliError } from './cli'
 import {
   agentLaunchArgs,
+  browserTabArgs,
   checkOrcaAnswer,
   findActiveProject,
   findActiveWorktreeId,
@@ -205,6 +206,17 @@ test('worktree create carries --branch after --name when a branch is given, and 
 
 test('worktree activate selects the worktree by id', () => {
   assert.deepEqual(worktreeActivateArgs('r1::/w/web'), ['worktree', 'activate', '--worktree', 'id:r1::/w/web', '--json'])
+})
+
+test('browserTabArgs opens http(s) URLs in a focused Orca browser tab, scoped to the active worktree when given', () => {
+  assert.deepEqual(browserTabArgs('https://example.atlassian.net/browse/WEB-12', 'r1::/w/web'), [
+    'tab', 'create', '--url', 'https://example.atlassian.net/browse/WEB-12', '--worktree', 'id:r1::/w/web', '--focus', '--json'
+  ])
+  assert.deepEqual(browserTabArgs('http://example.com/issue/1'), [
+    'tab', 'create', '--url', 'http://example.com/issue/1', '--focus', '--json'
+  ])
+  assert.equal(browserTabArgs('javascript:alert(1)'), null)
+  assert.equal(browserTabArgs('--headless'), null)
 })
 
 test("worktree ps gives each worktree's current branch without refs/heads/, and '' when it has none", () => {

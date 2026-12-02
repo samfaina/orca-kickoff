@@ -1750,6 +1750,17 @@ async function openWorktree(key: string, worktreeId: string): Promise<void> {
   }
 }
 
+/** Opens the task in Orca's browser through the worker, which runs `orca tab create`. */
+async function openTaskUrl(key: string, url: string): Promise<void> {
+  setTaskError(key, null)
+  try {
+    const answer = await plugin.request('url.open', { url })
+    if (!answer.ok) setTaskError(key, answer.message)
+  } catch (error) {
+    setTaskError(key, `Kickoff's worker didn't answer (${errorCode(error)}).`)
+  }
+}
+
 function errorCode(error: unknown): string {
   return isRecord(error) && typeof error.code === 'string' ? error.code : 'unknown error'
 }
@@ -3004,7 +3015,7 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
   return (
     <Box border radius="md" padding="sm" direction="column" gap="sm" shrink={false}>
       <Text>
-        <Link href={task.url}>{task.key}</Link> {task.title}
+        <Link onPress={() => void openTaskUrl(task.key, task.url)}>{task.key}</Link> {task.title}
       </Text>
       {worktree ? (
         <Text size="sm" truncate>

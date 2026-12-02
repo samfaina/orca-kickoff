@@ -40,6 +40,7 @@ const PANEL_REQUESTS = Object.keys({
   'task.runHere': true,
   'starts.load': true,
   'worktree.open': true,
+  'url.open': true,
   'about.load': true
 } satisfies Record<keyof PluginRequests, true>)
 

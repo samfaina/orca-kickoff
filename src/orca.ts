@@ -189,6 +189,22 @@ export function worktreeActivateArgs(worktreeId: string): string[] {
   return ['worktree', 'activate', '--worktree', `id:${worktreeId}`, '--json']
 }
 
+/** Opens `url` as a new, visible tab of Orca's own browser in the worktree `worktreeId`: the
+ *  active one, since the worker runs outside any worktree and `orca` would otherwise pick a tab's
+ *  worktree the person may not be looking at. null unless it is an http(s) URL, so nothing else
+ *  reaches the CLI as `--url`. */
+export function browserTabArgs(url: string, worktreeId: string | null = null): string[] | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+  const worktree = worktreeId ? ['--worktree', `id:${worktreeId}`] : []
+  return ['tab', 'create', '--url', parsed.href, ...worktree, '--focus', '--json']
+}
+
 /** Throws when an Orca answer is an error or can't be read. */
 export function checkOrcaAnswer(stdout: string): void {
   orcaResult(stdout)

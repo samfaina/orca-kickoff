@@ -19,6 +19,7 @@ import {
   parseWorktrees,
   PROJECT_LIST_ARGS,
   worktreeActivateArgs,
+  browserTabArgs,
   worktreeCreateArgs,
   WORKTREE_CREATE_TIMEOUT_MS,
   WORKTREE_LIST_ARGS,
@@ -406,6 +407,28 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
     }
   }
 
+  /** The worktree selected in Orca, or null when none is or `orca` can't say: the tab then opens
+   *  where `orca` puts it. */
+  async function activeWorktreeId(): Promise<string | null> {
+    try {
+      return findActiveWorktreeId(parseWorktreePs(await run('orca', WORKTREE_PS_ARGS)))
+    } catch {
+      return null
+    }
+  }
+
+  async function openUrl(url: string): Promise<ActionResult> {
+    if (browserTabArgs(url) === null) return { ok: false, message: `Kickoff opens only http(s) links, not ${url}.` }
+    try {
+      const args = browserTabArgs(url, await activeWorktreeId())
+      if (args === null) throw new Error(`Kickoff opens only http(s) links, not ${url}.`)
+      checkOrcaAnswer(await run('orca', args))
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, message: messageOf(error) }
+    }
+  }
+
   /** Kickoff's version from the manifest next to the worker's `src/` folder, or null, logging why,
    *  when it can't be read or has none. It logs where the worker runs too, for whoever checks
    *  which Kickoff Orca loaded. */
@@ -434,6 +457,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
   orca.panels.handle('task.runHere', runHere)
   orca.panels.handle('starts.load', ({ projectId }) => ({ starting: startsUnderWay(projectId) }))
   orca.panels.handle('worktree.open', ({ worktreeId }) => openWorktree(worktreeId))
+  orca.panels.handle('url.open', ({ url }) => openUrl(url))
   orca.panels.handle('about.load', () => loadAbout())
 }
 

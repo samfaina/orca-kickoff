@@ -105,7 +105,7 @@ test("lists the project's open issues with their key, title and labels", async (
   const view = await show(ready([task('#42', { title: 'Add dark mode', labels: ['ui', 'good first issue'] }), task('#7')]))
   const link = view.find({ type: 'Link', text: '#42' })
   assert.ok(link)
-  assert.equal(link.props.href, 'https://github.com/acme/web/issues/42')
+  assert.equal(link.props.href, undefined)
   assert.ok(view.find({ type: 'Text', text: /Add dark mode/ }))
   assert.ok(view.find({ type: 'Badge', text: 'good first issue' }))
   assert.equal(view.findAll({ type: 'Badge', text: 'Open' }).length, 0)
@@ -2938,6 +2938,19 @@ test('a started task opens its worktree in Orca from the link', async () => {
   assert.equal(agentShown(view, '#42'), null)
   await view.press({ type: 'Link', text: 'issue-42-add-dark-mode' })
   assert.deepEqual(opened, [{ worktreeId: 'r1::/src/web-42' }])
+})
+
+test("a task's link opens its URL in Orca's browser through the worker", async () => {
+  const opened: unknown[] = []
+  const { view } = await showWith({
+    'tasks.load': ready([task('#42')]),
+    'url.open': (input) => {
+      opened.push(input)
+      return { ok: true }
+    }
+  })
+  await view.press({ type: 'Link', text: '#42' })
+  assert.deepEqual(opened, [{ url: 'https://github.com/acme/web/issues/42' }])
 })
 
 test('a spinner shows on the card while it starts', async () => {

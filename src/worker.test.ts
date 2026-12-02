@@ -1906,6 +1906,26 @@ test('worktree.open activates the worktree in Orca', async () => {
   assert.deepEqual(calls.map((call) => call.args), [['worktree', 'activate', '--worktree', 'id:r1::/src/web-42', '--json']])
 })
 
+test("url.open opens the URL as a visible tab of Orca's browser in the active worktree", async () => {
+  const { worker, calls } = await start({ ...ORCA_OK, 'orca tab create': wrap({ browserPageId: 'p1' }) })
+  assert.deepEqual(await worker.request('url.open', { url: 'https://example.atlassian.net/browse/WEB-12' }), { ok: true })
+  assert.deepEqual(calls.find((call) => call.args[0] === 'tab')?.args, [
+    'tab', 'create', '--url', 'https://example.atlassian.net/browse/WEB-12', '--worktree', 'id:r1::/src/web', '--focus', '--json'
+  ])
+})
+
+test("url.open still opens the tab when Orca can't say which worktree is active", async () => {
+  const { worker, calls } = await start({ 'orca worktree ps': new CliError('orca failed: busy.'), 'orca tab create': wrap({ browserPageId: 'p1' }) })
+  assert.deepEqual(await worker.request('url.open', { url: 'https://example.atlassian.net/browse/WEB-12' }), { ok: true })
+  assert.deepEqual(calls.find((call) => call.args[0] === 'tab')?.args, ['tab', 'create', '--url', 'https://example.atlassian.net/browse/WEB-12', '--focus', '--json'])
+})
+
+test('url.open refuses anything but an http(s) URL without running orca', async () => {
+  const { worker, calls } = await start({})
+  assert.deepEqual(await worker.request('url.open', { url: '--headless' }), { ok: false, message: 'Kickoff opens only http(s) links, not --headless.' })
+  assert.deepEqual(calls, [])
+})
+
 const HASH = 'a3f0c1d2e4b5968778695a4b3c2d1e0f1a2b3c4d5e6f708192a3b4c5d6e7f809'
 const manifestOf = (version: string) => JSON.stringify({ manifestVersion: 2, id: 'kickoff', name: 'Kickoff', version })
 
