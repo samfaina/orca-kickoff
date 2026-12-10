@@ -354,8 +354,9 @@ let agentsAsked = 0
  *  meanwhile. */
 let agentsUnanswered = 0
 /** The models of each agent in each project host setup, by `modelsKey`, as last answered, or
- *  `loading` until the first answer: asked lazily, for the agent the open template's agent choice
- *  names in the selected worktree's setup, and kept while the panel is open. */
+ *  `loading` until the first answer: asked lazily, for the agents the open template's and the
+ *  cards' agent choices name where they launch (`loadChoiceModels`), and kept while the panel is
+ *  open. */
 const agentModels = atom<Record<string, ModelsResult | 'loading'>>({})
 /** Rises with each `models.load` of a key, so an answer older than the last one asked is dropped. */
 const modelsAsked = new Map<string, number>()
@@ -403,6 +404,10 @@ const cardAgents = atom<Record<string, CardAgentChoice>>({})
 /** An agent choice made on a card, and the template the card had then. */
 type CardAgentChoice = { templateId: string; choice: AgentChoice }
 
+/** The cards whose summary of their agent choice is open, by project and task key, while the panel
+ *  is open. Never stored: every card starts closed. */
+const openSummaries = atom<Record<string, true>>({})
+
 /** Cards whose Run here hasn't answered yet, by project and task key. */
 const runningHere = atom<Record<string, true>>({})
 /** The Run here of each card in `runningHere`, so a second press joins it. */
@@ -437,19 +442,19 @@ function launchAgents(answer: SetupAgentsResult | null, worktree: TaskWorktree |
 /** The agent an agent choice names, ORCA_DEFAULT without one: what an agent `Select` shows. */
 const agentOf = (choice: AgentChoice | undefined): string => choice?.agent ?? ORCA_DEFAULT
 
-/** The options of a card's agent `Select`, those of the Prompt templates view's Agent with labels
- *  short enough for 96 px: "Default", each available agent by name, and `templateAgent`, the agent
- *  of the card's template, by its id when it isn't available. Null, and no `Select`, with fewer
- *  than two available agents or none read. */
+/** The options of a card's Agent, those of the Prompt templates view's: Orca default, each available
+ *  agent by name, and `templateAgent`, the agent of the card's template, marked when it isn't
+ *  available. Null, and no summary on the card, when the agents where it launches weren't read,
+ *  can't be, or are none. */
 function cardAgentOptions(agents: AgentsResult | null, templateAgent: string): AgentOption[] | null {
-  if (agents?.kind !== 'ready' || agents.agents.length < 2) return null
-  return agentChoiceOptions(agents.agents, templateAgent, { orcaDefault: 'Default', unavailable: (id) => id })
+  if (agents?.kind !== 'ready' || agents.agents.length === 0) return null
+  return agentOptions(agents, templateAgent)
 }
 
 /** An agent `Select` option: ORCA_DEFAULT or an agent id. */
 type AgentOption = { value: string; label: string }
 
-/** The options of an agent `Select`, the Prompt templates view's Agent or a card's, labelled by
+/** The options of an Agent `Select`, the Prompt templates view's or a card's, labelled by
  *  `labels`: Orca default, each of `listed` by name, then `chosen` when it is neither: there is no
  *  "none", since every Start and Run here launches an agent. */
 function agentChoiceOptions(
@@ -487,6 +492,82 @@ function withoutCardAgent(chosen: Record<string, CardAgentChoice>, key: string):
   const { [key]: _dropped, ...rest } = chosen
   return rest
 }
+
+/** The agent choice a Start or a Run here of the task launches, given `available`, the agents where
+ *  it launches: the one made on its card (`cardAgentChoice`), else its template's. */
+function cardChoice(shown: ShownSettings, taskKey: string, available: AgentsResult | null): AgentChoice | undefined {
+  return cardAgentChoice(shown, taskKey, available) ?? templateAgent(shown, taskKey)
+}
+
+/** Keeps `choice` as the agent choice made on the task's card, with the template the card has now,
+ *  and reads its agent's models when they weren't yet. The template's own agent choice leaves the
+ *  card to its template again. */
+function changeCardChoice(projectId: string, taskKey: string, choice: AgentChoice | undefined): void {
+  const shown = read(shownSettings)
+  if (shown?.projectId !== projectId) return
+  const key = cardKey(projectId, taskKey)
+  const made = choice ?? { agent: ORCA_DEFAULT }
+  const ofTemplate = templateAgent(shown, taskKey) ?? { agent: ORCA_DEFAULT }
+  update(cardAgents, (chosen) =>
+    sameAgentChoice(made, ofTemplate) ? withoutCardAgent(chosen, key) : { ...chosen, [key]: { templateId: chosenTemplateId(shown, taskKey), choice: made } }
+  )
+  loadChoiceModels(false)
+}
+
+/** A card's Agent: another agent drops the model and the effort. */
+function chooseCardAgent(projectId: string, taskKey: string, choice: AgentChoice | undefined, agent: string): void {
+  if (agent !== agentOf(choice)) changeCardChoice(projectId, taskKey, withAgent(agent))
+}
+
+/** A card's Model: "Default" drops the model and the effort, and a model that lacks the chosen
+ *  effort drops the effort. */
+function chooseCardModel(projectId: string, taskKey: string, choice: AgentChoice | undefined, models: ModelsResult | 'loading' | null, model: string): void {
+  if (choice && model !== (choice.model ?? DEFAULT_OPTION)) changeCardChoice(projectId, taskKey, withModel(choice, model, models))
+}
+
+/** A card's Effort: "Default" drops the effort. */
+function chooseCardEffort(projectId: string, taskKey: string, choice: AgentChoice | undefined, effort: string): void {
+  if (choice?.model !== undefined && effort !== (choice.effort ?? DEFAULT_OPTION)) {
+    changeCardChoice(projectId, taskKey, withEffort({ ...choice, model: choice.model }, effort))
+  }
+}
+
+/** The agent choice after choosing `agent` in an Agent `Select`: Orca's default agent is no
+ *  choice, and a named agent starts with no model and no effort. */
+const withAgent = (agent: string): AgentChoice | undefined => (agent === ORCA_DEFAULT ? undefined : { agent })
+
+/** `choice` after choosing `model` in a Model `Select`, given its agent's models: "Default" drops
+ *  the model and the effort, and a model that lacks the chosen effort drops the effort. */
+function withModel(choice: AgentChoice, model: string, models: ModelsResult | 'loading' | null): AgentChoice {
+  if (model === DEFAULT_OPTION) return { agent: choice.agent }
+  const listed = models !== null && models !== 'loading' && models.kind === 'ready' ? models.models.find((candidate) => candidate.id === model) : undefined
+  const keepsEffort = choice.effort !== undefined && (listed?.efforts.some((effort) => effort.value === choice.effort) ?? false)
+  return keepsEffort ? { agent: choice.agent, model, effort: choice.effort } : { agent: choice.agent, model }
+}
+
+/** `choice` after choosing `effort` in an Effort `Select`: "Default" drops the effort. */
+function withEffort(choice: AgentChoice & { model: string }, effort: string): AgentChoice {
+  return effort === DEFAULT_OPTION ? { agent: choice.agent, model: choice.model } : { agent: choice.agent, model: choice.model, effort }
+}
+
+/** What a card's summary says its agent choice launches: the agent by name, or Orca's default
+ *  agent named after the agent Orca marks default, then the model's label and the effort's label
+ *  when named, each by its id when the agent's models don't list it. */
+function choiceSummary(choice: AgentChoice | undefined, listed: readonly AvailableAgent[], models: ModelsResult | 'loading' | null): string {
+  const agent = agentOf(choice)
+  if (agent === ORCA_DEFAULT) return orcaDefaultLabel(listed)
+  const parts = [listed.find((candidate) => candidate.id === agent)?.name ?? agent]
+  const model = choice?.model
+  if (model === undefined || model === '') return parts[0]
+  const known = models !== null && models !== 'loading' && models.kind === 'ready' ? models.models.find((candidate) => candidate.id === model) : undefined
+  parts.push(known?.label ?? model)
+  const effort = choice?.effort
+  if (effort !== undefined && effort !== '') parts.push(known?.efforts.find((candidate) => candidate.value === effort)?.label ?? effort)
+  return parts.join(' · ')
+}
+
+/** "Orca default", named after the agent Orca marks default among `listed`, or "(not set)". */
+const orcaDefaultLabel = (listed: readonly AvailableAgent[]) => `Orca default (${orcaDefaultAgent(listed)?.name ?? 'not set'})`
 
 /** The project's templates as `Select` options, the global ones marked. */
 const templateOptions = (templates: ListedTemplate[]) =>
@@ -580,6 +661,8 @@ function changeSettings(changes: SettingsChange): void {
   const providers = { ...current.providers, ...changes.providers }
   set(shownSettings, { ...current, ...changes, provider: changes.provider ?? current.provider, providers })
   settingsSave.change(current.projectId, changes)
+  // Another default template may launch another agent on the cards.
+  if (changes.defaultTemplateId !== undefined) loadChoiceModels(false)
 }
 
 /** Shows the stored settings of `project`, with the changes not saved yet, unless they are already
@@ -1004,7 +1087,7 @@ function openTemplate(id: string | null, origin: TemplatesOrigin): boolean {
     saving: false,
     confirmingDelete: false
   })
-  loadTemplateModels(false)
+  loadChoiceModels(false)
   return true
 }
 
@@ -1046,8 +1129,8 @@ function templateChanged(draft: TemplateDraft, shown: ShownSettings): boolean {
 function chooseTemplateAgent(expected: TemplateDraft, agent: string): void {
   const draft = read(templateDraft)
   if (!draft || !isSameDraft(draft, expected) || draft.saving || agent === agentOf(draft.agent)) return
-  changeTemplateChoice(draft, agent === ORCA_DEFAULT ? undefined : { agent })
-  loadTemplateModels(false)
+  changeTemplateChoice(draft, withAgent(agent))
+  loadChoiceModels(false)
 }
 
 /** The Model `Select` of the Prompt templates view: "Default" drops the model and the effort, and
@@ -1056,11 +1139,7 @@ function chooseTemplateModel(expected: TemplateDraft, model: string): void {
   const draft = read(templateDraft)
   const choice = draft?.agent
   if (!draft || !choice || !isSameDraft(draft, expected) || draft.saving || model === (choice.model ?? DEFAULT_OPTION)) return
-  if (model === DEFAULT_OPTION) return changeTemplateChoice(draft, { agent: choice.agent })
-  const models = templateModels(draft)
-  const listed = models !== null && models !== 'loading' && models.kind === 'ready' ? models.models.find((candidate) => candidate.id === model) : undefined
-  const keepsEffort = choice.effort !== undefined && (listed?.efforts.some((effort) => effort.value === choice.effort) ?? false)
-  changeTemplateChoice(draft, keepsEffort ? { agent: choice.agent, model, effort: choice.effort } : { agent: choice.agent, model })
+  changeTemplateChoice(draft, withModel(choice, model, templateModels(draft)))
 }
 
 /** The Effort `Select` of the Prompt templates view: "Default" drops the effort. */
@@ -1068,7 +1147,7 @@ function chooseTemplateEffort(expected: TemplateDraft, effort: string): void {
   const draft = read(templateDraft)
   const choice = draft?.agent
   if (!draft || choice?.model === undefined || !isSameDraft(draft, expected) || draft.saving || effort === (choice.effort ?? DEFAULT_OPTION)) return
-  changeTemplateChoice(draft, effort === DEFAULT_OPTION ? { agent: choice.agent, model: choice.model } : { agent: choice.agent, model: choice.model, effort })
+  changeTemplateChoice(draft, withEffort({ ...choice, model: choice.model }, effort))
 }
 
 /** Keeps `choice` as the draft's agent choice for Save. */
@@ -1232,6 +1311,8 @@ function showTemplates(projectId: string, written: TemplateWrite): void {
   if (shown?.projectId !== projectId) return
   const global = written.global.templates
   set(shownSettings, { ...shown, templates: projectTemplates(written.project, global), defaultTemplateId: defaultTemplate(written.project, global).id })
+  // A card's template may launch another agent now.
+  loadChoiceModels(false)
 }
 
 /** The Global switch, kept in the draft for Save. Turning it off on a template stored among the
@@ -1362,8 +1443,8 @@ async function loadAgents(): Promise<void> {
   }
   if (mine !== agentsAsked) return
   set(availableAgents, answer)
-  // The open template's models are read again with the agents.
-  loadTemplateModels(true)
+  // The models the open template and the cards show are read again with the agents.
+  loadChoiceModels(true)
 }
 
 /** The key of an agent's models in a project host setup in `agentModels`. */
@@ -1385,16 +1466,34 @@ async function loadModels(setup: string, agent: string): Promise<void> {
   if (modelsAsked.get(key) === mine) update(agentModels, (models) => ({ ...models, [key]: answer }))
 }
 
-/** Asks for the models of the agent the open template's agent choice names, in the selected
- *  worktree's setup: always when `again`, as the agents' answer asks, else only when they weren't
- *  asked for yet and no agents are being read, whose answer then asks. Nothing for Orca's default
- *  agent, which offers no model, nor before the agents are read. */
-function loadTemplateModels(again: boolean): void {
+/** Asks for the models of each agent an agent choice shown names, once per project host setup and
+ *  agent: the open template's, in the selected worktree's setup, and each card's, in the setup its
+ *  next Start or Run here launches in, when it shows its summary. Always when `again`, as the
+ *  agents' answer asks, else only those not asked for yet, and none while agents are being read,
+ *  whose answer then asks. Nothing for Orca's default agent, which offers no model, nor before the
+ *  agents are read. */
+function loadChoiceModels(again: boolean): void {
+  const answer = read(availableAgents)
+  if (answer?.kind !== 'ready') return
+  const wanted = new Map<string, { setup: string; agent: string }>()
+  const want = (setup: string, agent: string) => {
+    if (agent !== ORCA_DEFAULT) wanted.set(modelsKey(setup, agent), { setup, agent })
+  }
   const draft = read(templateDraft)
-  const agents = read(availableAgents)
-  const agent = agentOf(draft?.agent)
-  if (!draft || agent === ORCA_DEFAULT || agents?.kind !== 'ready') return
-  if (again || (agentsUnanswered === 0 && !(modelsKey(agents.selected, agent) in read(agentModels)))) void loadModels(agents.selected, agent)
+  if (draft) want(answer.selected, agentOf(draft.agent))
+  const current = read(list)
+  const shown = read(shownSettings)
+  if (current?.kind === 'ready' && shown?.projectId === current.project.id) {
+    const found = read(trackerSearch)
+    for (const task of found?.kind === 'ready' ? found.tasks : current.tasks) {
+      const worktree = current.worktrees?.[task.key] ?? null
+      const agents = launchAgents(answer, worktree)
+      if (cardAgentOptions(agents, agentOf(templateAgent(shown, task.key))) !== null) want(worktree?.setup ?? answer.selected, agentOf(cardChoice(shown, task.key, agents)))
+    }
+  }
+  for (const [key, { setup, agent }] of wanted) {
+    if (again || (agentsUnanswered === 0 && !(key in read(agentModels)))) void loadModels(setup, agent)
+  }
 }
 
 /** Asks for the agents again when the ones shown miss a setup a card launches in: `selected`, the
@@ -1517,6 +1616,8 @@ async function searchTracker(query: string, reason: 'poll' | 'other' = 'other'):
   set(list, { ...current, worktrees: answer.worktrees, worktreesError: answer.worktreesError, warning: answer.warning })
   set(trackerSearch, { query, kind: 'ready', tasks: answer.tasks, nextCursor: answer.nextCursor, truncated: answer.truncated, queryCount: answer.queryCount })
   set(loading, false)
+  // Its cards may need models the list's didn't.
+  loadChoiceModels(false)
 }
 
 /** Starts a load of the list or of a tracker search: an answer to any earlier one, and any "Load
@@ -1625,6 +1726,8 @@ async function loadMore(): Promise<void> {
   } else {
     set(list, { ...answer, tasks: appendTasks(shown.tasks, answer.tasks) })
   }
+  // The new cards may need models no card needed before.
+  loadChoiceModels(false)
 }
 
 /** The listed project's id, when the list is ready. */
@@ -1653,8 +1756,10 @@ async function refreshWorktrees(
     agentsReported(projectId, worktrees)
     worktreesShownAt = askedAt
     set(list, { ...current, worktrees, worktreesError: null })
-    // A task worktree may be new in a setup whose agents weren't read, such as one made outside Kickoff.
+    // A task worktree may be new in a setup whose agents weren't read, such as one made outside Kickoff,
+    // or in one whose models its card needs weren't.
     loadAgentsWhenMissing(null, worktrees)
+    loadChoiceModels(false)
     return worktrees
   } catch {
     return null
@@ -1942,6 +2047,7 @@ export function setup(ctx: PanelContext): void {
   set(agentStarting, {})
   set(cardTemplates, {})
   set(cardAgents, {})
+  set(openSummaries, {})
   set(runningHere, {})
   hereRuns.clear()
   set(templateDraft, null)
@@ -2811,7 +2917,7 @@ function JiraTwgSettings({ providers }: { providers: ProviderConfigs }) {
 function agentOptions(agents: AgentsResult | null, stored: string): AgentOption[] {
   const listed = agents?.kind === 'ready' ? agents.agents : null
   return agentChoiceOptions(listed ?? [], stored, {
-    orcaDefault: listed === null ? 'Orca default' : `Orca default (${orcaDefaultAgent(listed)?.name ?? 'not set'})`,
+    orcaDefault: listed === null ? 'Orca default' : orcaDefaultLabel(listed),
     unavailable: (id) => (listed === null ? id : `${id} (not available)`)
   })
 }
@@ -3137,8 +3243,8 @@ function assigneeLine(task: Task): string | null {
 }
 
 /** One row per part: the key and the whole title; the worktree, or the status and labels; the
- *  assignees; the agent; the template, the agent chosen for the task, Run here, and Start while
- *  there is no worktree. Run here launches in the worktree the card shows, else in the selected one. */
+ *  assignees; the agent; the template, Run here, and Start while there is no worktree; the summary
+ *  of the agent choice a launch uses. Run here launches in the worktree the card shows, else in the selected one. */
 function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: string; worktrees: Record<string, TaskWorktree> | null }) {
   // Every GitHub task is open, so its status says nothing.
   const status = task.tracker !== 'github' ? task.status : null
@@ -3182,7 +3288,6 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
       ) : (
         <Box direction="row" align="center" justify="end" gap="xs">
           <CardTemplate task={task} projectId={projectId} />
-          <CardAgent task={task} projectId={projectId} worktree={worktree} />
           <Box shrink={false}>
             <IconButton
               key={`run-here:${task.key}`}
@@ -3209,6 +3314,7 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
           )}
         </Box>
       )}
+      {isStarting || isRunningHere ? null : <CardChoice key={`summary:${task.key}`} task={task} projectId={projectId} worktree={worktree} />}
       {isStarting ? (
         <Text size="sm" muted>
           Creating the worktree can take a minute.
@@ -3223,8 +3329,8 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
   )
 }
 
-/** The card's template `Select`, filling the launch row before the agent `Select`, Run here and,
- *  until the task is started, Start; only when the project has two or more templates. */
+/** The card's template `Select`, filling the launch row before Run here and, until the task is
+ *  started, Start; only when the project has two or more templates. */
 function CardTemplate({ task, projectId }: { task: Task; projectId: string }) {
   const shown = read(shownSettings)
   if (shown?.projectId !== projectId || shown.templates.length < 2) return null
@@ -3247,38 +3353,53 @@ function chooseCardTemplate(projectId: string, taskKey: string, id: string): voi
   const key = cardKey(projectId, taskKey)
   update(cardTemplates, (chosen) => ({ ...chosen, [key]: id }))
   update(cardAgents, (chosen) => withoutCardAgent(chosen, key))
+  loadChoiceModels(false)
 }
 
-/** The card's agent `Select`, 96 px wide after the template `Select`, so that one keeps the space
- *  the buttons leave; only when two or more agents are available where the card's next Start or Run
- *  here launches: in the setup of `worktree`, its task worktree, else in the selected worktree's. It
- *  starts at the agent of the card's template. A choice here is never written to the template, holds
- *  only while the card keeps the template it was made on, and choosing the template's agent again
- *  leaves the choice to the template. */
-function CardAgent({ task, projectId, worktree }: { task: Task; projectId: string; worktree: TaskWorktree | null }) {
+/** Under the card's launch row, the agent choice its next Start or Run here launches with, among
+ *  the agents and models where it launches: in the setup of `worktree`, its task worktree, else in
+ *  the selected worktree's. A Collapsible titled with its summary (`choiceSummary`), closed until
+ *  opened, that opens onto the choice's fields (`ChoiceFields`); only when the agents there were
+ *  read and are not empty. It starts at the card's template's agent choice. A choice here is never
+ *  written to the template, holds only while the card keeps the template it was made on, and
+ *  choosing the template's own again leaves the choice to the template. */
+function CardChoice({ task, projectId, worktree }: { task: Task; projectId: string; worktree: TaskWorktree | null }) {
   const shown = read(shownSettings)
-  const agents = launchAgents(read(availableAgents), worktree)
-  if (shown?.projectId !== projectId) return null
-  const templateId = chosenTemplateId(shown, task.key)
-  const ofTemplate = agentOf(templateAgent(shown, task.key))
-  const options = cardAgentOptions(agents, ofTemplate)
+  const answer = read(availableAgents)
+  const agents = launchAgents(answer, worktree)
+  if (shown?.projectId !== projectId || agents?.kind !== 'ready') return null
+  const options = cardAgentOptions(agents, agentOf(templateAgent(shown, task.key)))
   if (options === null) return null
   const key = cardKey(projectId, task.key)
+  const choice = cardChoice(shown, task.key, agents)
+  const models = choiceModels(answer, worktree, agentOf(choice))
   return (
-    <Box width={96} shrink={false}>
-      <Select
-        label={`Agent for ${task.key}`}
-        labelHidden
-        value={cardAgentChoice(shown, task.key, agents)?.agent ?? ofTemplate}
-        options={options}
-        onChange={(agent) =>
-          update(cardAgents, (chosen) =>
-            agent === ofTemplate ? withoutCardAgent(chosen, key) : { ...chosen, [key]: { templateId, choice: { agent } } }
-          )
-        }
+    <Collapsible
+      title={choiceSummary(choice, agents.agents, models)}
+      open={read(openSummaries)[key] === true}
+      onChange={(open) => update(openSummaries, (opened) => withOpen(opened, key, open))}
+    >
+      <ChoiceFields
+        choice={choice}
+        agents={agents}
+        agentOptions={options}
+        models={models}
+        startsToo={worktree === null}
+        disabled={false}
+        testKey={task.key}
+        onAgent={(agent) => chooseCardAgent(projectId, task.key, choice, agent)}
+        onModel={(model) => chooseCardModel(projectId, task.key, choice, models, model)}
+        onEffort={(effort) => chooseCardEffort(projectId, task.key, choice, effort)}
       />
-    </Box>
+    </Collapsible>
   )
+}
+
+/** `opened` with the card `key` open or not. */
+function withOpen(opened: Record<string, true>, key: string, open: boolean): Record<string, true> {
+  if (open) return { ...opened, [key]: true }
+  const { [key]: _closed, ...rest } = opened
+  return rest
 }
 
 /** The Prompt templates view, in place of the panel view: the title row with Cancel and Save, the
@@ -3430,26 +3551,66 @@ function TemplatesView({ draft, shown, projectName }: { draft: TemplateDraft; sh
   )
 }
 
-/** The template's agent choice, under its text: its Agent, among the agents Orca can start in the
- *  selected worktree's project host setup, with a note when they can't be read; its Model and
- *  Effort, unless the agent has no models and none is stored, which they would then offer to drop;
- *  and what a launch with it passes Orca, or why it can't launch. The arguments are a Run here's,
- *  with a note when a Start of the same choice fails, as one of OpenCode with a model does. */
+/** The template's agent choice, under its text (`ChoiceFields`), among the agents Orca can start
+ *  in the selected worktree's project host setup and their models there. */
 function TemplateAgent({ draft }: { draft: TemplateDraft }) {
   const agents = launchAgents(read(availableAgents), null)
-  const value = agentOf(draft.agent)
-  const models = templateModels(draft)
+  return (
+    <ChoiceFields
+      choice={draft.agent}
+      agents={agents}
+      agentOptions={agentOptions(agents, agentOf(draft.agent))}
+      models={templateModels(draft)}
+      startsToo
+      disabled={draft.saving}
+      onAgent={(agent) => chooseTemplateAgent(draft, agent)}
+      onModel={(model) => chooseTemplateModel(draft, model)}
+      onEffort={(effort) => chooseTemplateEffort(draft, effort)}
+    />
+  )
+}
+
+/** An agent choice's Agent, with a note when Orca's agents can't be read; its Model and Effort,
+ *  unless the agent has no models and none is chosen, which they would then offer to drop, disabled
+ *  at "Default" while the models load; and what a launch with it passes Orca, or why it can't
+ *  launch. The arguments are a Run here's, with a note, when `startsToo`, if a Start of the same
+ *  choice fails, as one of OpenCode with a model does. `testKey`, when given, keys the parts after
+ *  it: `agent:`, `model:`, `effort:` and `launch:`. */
+function ChoiceFields({
+  choice,
+  agents,
+  agentOptions: options,
+  models,
+  startsToo,
+  disabled,
+  testKey,
+  onAgent,
+  onModel,
+  onEffort
+}: {
+  choice: AgentChoice | undefined
+  agents: AgentsResult | null
+  agentOptions: AgentOption[]
+  models: ModelsResult | 'loading' | null
+  startsToo: boolean
+  disabled: boolean
+  testKey?: string
+  onAgent: (agent: string) => void
+  onModel: (model: string) => void
+  onEffort: (effort: string) => void
+}) {
   const loading = models === 'loading'
   const ready = models !== null && !loading ? models : undefined
-  const model = loading ? undefined : draft.agent?.model
-  const effort = model === undefined ? undefined : draft.agent?.effort
+  const model = loading ? undefined : choice?.model
+  const effort = model === undefined ? undefined : choice?.effort
   const hasModels = ready === undefined || ready.kind === 'error' || (ready.kind === 'ready' && ready.models.length > 0)
   const showsModels = hasModels || model !== undefined
-  const launch = templateLaunch(draft, agents, models, false)
-  const start = launch?.ok ? templateLaunch(draft, agents, models, true) : null
+  const launch = choiceLaunch(choice, agents, models, false)
+  const start = startsToo && launch?.ok ? choiceLaunch(choice, agents, models, true) : null
+  const keyOf = (part: string) => (testKey === undefined ? undefined : `${part}:${testKey}`)
   return (
     <Stack gap="xs">
-      <Select label="Agent" value={value} options={agentOptions(agents, value)} disabled={draft.saving} onChange={(agent) => chooseTemplateAgent(draft, agent)} />
+      <Select key={keyOf('agent')} label="Agent" value={agentOf(choice)} options={options} disabled={disabled} onChange={onAgent} />
       {agents?.kind === 'error' ? (
         <Text size="sm" muted>
           Couldn't read Orca's agents.
@@ -3457,24 +3618,26 @@ function TemplateAgent({ draft }: { draft: TemplateDraft }) {
       ) : null}
       {showsModels ? (
         <Select
+          key={keyOf('model')}
           label="Model"
           value={model ?? DEFAULT_OPTION}
           options={modelOptions(ready, model)}
-          disabled={draft.saving || loading}
-          onChange={(chosen) => chooseTemplateModel(draft, chosen)}
+          disabled={disabled || loading}
+          onChange={onModel}
         />
       ) : null}
       {showsModels ? (
         <Select
+          key={keyOf('effort')}
           label="Effort"
           value={effort ?? DEFAULT_OPTION}
           options={effortOptions(ready, model, effort)}
-          disabled={draft.saving || loading}
-          onChange={(chosen) => chooseTemplateEffort(draft, chosen)}
+          disabled={disabled || loading}
+          onChange={onEffort}
         />
       ) : null}
       {launch === null ? null : launch.ok ? (
-        <CodeView language="shell" wrap label="Launch arguments" code={agentFlags(launch).join(' ')} />
+        <CodeView key={keyOf('launch')} language="shell" wrap label="Launch arguments" code={agentFlags(launch).join(' ')} />
       ) : (
         <Text size="sm" tone="danger">
           {launch.message}
@@ -3494,23 +3657,24 @@ function TemplateAgent({ draft }: { draft: TemplateDraft }) {
 const DEFAULT_OPTION = ':default'
 
 /** The models of the agent the draft's agent choice names, in the selected worktree's project host
- *  setup: `loading` until they or the agents are read, an error when the agents can't be read, and
- *  null for Orca's default agent, which offers no model. */
-function templateModels(draft: TemplateDraft): ModelsResult | 'loading' | null {
-  const agent = agentOf(draft.agent)
+ *  setup (`choiceModels`). */
+const templateModels = (draft: TemplateDraft) => choiceModels(read(availableAgents), null, agentOf(draft.agent))
+
+/** The models of `agent` where a launch in `worktree`, or in the selected worktree without one,
+ *  launches: `loading` until they or the agents are read, an error when the agents can't be read,
+ *  and null for Orca's default agent, which offers no model. */
+function choiceModels(answer: SetupAgentsResult | null, worktree: TaskWorktree | null, agent: string): ModelsResult | 'loading' | null {
   if (agent === ORCA_DEFAULT) return null
-  const agents = read(availableAgents)
-  if (agents === null) return 'loading'
-  if (agents.kind === 'error') return { kind: 'error', message: agents.message }
-  return read(agentModels)[modelsKey(agents.selected, agent)] ?? 'loading'
+  if (answer === null) return 'loading'
+  if (answer.kind === 'error') return { kind: 'error', message: answer.message }
+  return read(agentModels)[modelsKey(worktree?.setup ?? answer.selected, agent)] ?? 'loading'
 }
 
-/** What a Run here, or a Start when `start`, with the draft's agent choice passes Orca, or why it
- *  can't launch, as the worker resolves it; null until the agents, and the models a named model
- *  needs, are read. */
-function templateLaunch(draft: TemplateDraft, agents: AgentsResult | null, models: ModelsResult | 'loading' | null, start: boolean): AgentResolution | null {
-  if (agents === null || (agentWithModel(draft.agent) !== null && models === 'loading')) return null
-  return resolveAgent(draft.agent, agents, models !== null && models !== 'loading' ? { models, start } : { start })
+/** What a Run here, or a Start when `start`, with `choice` passes Orca, or why it can't launch, as
+ *  the worker resolves it; null until the agents, and the models a named model needs, are read. */
+function choiceLaunch(choice: AgentChoice | undefined, agents: AgentsResult | null, models: ModelsResult | 'loading' | null, start: boolean): AgentResolution | null {
+  if (agents === null || (agentWithModel(choice) !== null && models === 'loading')) return null
+  return resolveAgent(choice, agents, models !== null && models !== 'loading' ? { models, start } : { start })
 }
 
 /** The Model `Select`'s options: "Default", then the agent's models by label when they are read,

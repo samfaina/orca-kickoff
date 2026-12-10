@@ -52,14 +52,17 @@ Each task shows as a card with its key and title, then its labels, after its sta
 
 Creating the worktree can take a minute. Once it exists, the card shows the worktree, as a link that opens it, the assignees, and the agent running in it, and the task can't be started again, but it can be [run here](#run-here), in that worktree.
 
-Every card has, in its last row, the template `Select` (with two templates or more), the agent `Select` (with two available agents or more) and two buttons, or only Run here once the task is started:
+Every card has a launch row with the template `Select` (with two templates or more) and two buttons, or only Run here once the task is started:
 
 - The template `Select` takes the space the rest of the row leaves.
-- The agent `Select` is narrow and starts at the chosen template's **Agent** (see [The Prompt templates view](#the-prompt-templates-view)): **Default** for Orca default, each available agent by the name Orca gives it (a long one may be cut off), and, when the template's agent isn't available, that agent by its id. The agent you choose there is the one a Start or a Run here of that task launches, with Orca's settings for its model and effort; the template's own Agent launches with the template's Model and Effort. It stays while the panel is open, also after a Run here, so the task can be run here again with it, and it is never saved to the template: when the panel opens again, when that agent is no longer available, or when you choose another template on the card, the card is back on its template's Agent. Without the `Select`, as when Orca's agents can't be read, the task launches its template's Agent.
 - **Run here** (the terminal button) launches the agent without a new worktree: in the task's worktree once it is started, otherwise in the worktree you selected in Orca (see [Run here](#run-here)). Its tooltip says where: *Run in web-12-add-dark-mode*, or *Run here, in the selected worktree*.
 - **Start** (the play button), at the end of the row, as above, until the task is started.
 
 Both buttons look the same, whichever template is chosen. Every card offers Run here, and every card that offers Start offers Run here too: both always launch an agent.
+
+Under the launch row, a closed summary says what the task's next Start or Run here launches: the agent by the name Orca gives it, or *Orca default (Claude)*, named after the agent Orca marks default (*Orca default (not set)* when none is), then the model and the effort when named, such as *Claude · Opus 5.5 · High*. It starts at the chosen template's agent choice (see [The Prompt templates view](#the-prompt-templates-view)). Opened, it shows the same **Agent**, **Model** and **Effort** as the Prompt templates view, with the same rules, and under them the arguments the launch passes Orca, such as `--agent claude --model claude-opus-5-5 --effort high`, or, in red, why it would fail, such as a model that isn't available. A card not started also warns when a Start would fail where a Run here wouldn't, as with OpenCode and a model. The models are those of the place the task launches in: its task worktree's once started, else the selected worktree's.
+
+What you choose there is the agent, model and effort that task's Start and Run here launch. It stays while the panel is open, also after a Run here, so the task can be run here again with it, and it is never saved to the template: when the panel opens again, when its agent is no longer available, when you choose the template's own choice again, or when you choose another template on the card, the card is back on its template's choice. A summary you open stays open while the panel is open, through a reload and **Load more**; every card starts closed. Where Orca's agents can't be read, or there are none, the card shows no summary, and the task launches its template's choice.
 
 **Project settings** also hold, under **Start**:
 
@@ -77,7 +80,7 @@ GitHub lists up to 100 tasks per query, and Orca's Jira connection up to 100 per
 
 Some templates run a skill that creates its own linked worktree, such as one that ships tickets with Orca workers and runs `orca worktree create --issue <n>` itself. A Start would create a worktree first, so the task would get two, and the agent would run in the first for nothing. **Run here**, the terminal button before Start on the card, hands the filled prompt to a new agent in a worktree that already exists, as it is: the worktree selected in Orca's sidebar, for a task that has not been started.
 
-Once a task is started, Run here launches in its task worktree instead, whichever worktree is selected, so you can triage a task with one template and then implement it with another in the same worktree. Its card keeps the template and agent `Select`s and Run here, without Start.
+Once a task is started, Run here launches in its task worktree instead, whichever worktree is selected, so you can triage a task with one template and then implement it with another in the same worktree. Its card keeps the template `Select`, Run here, without Start, and the summary of its agent choice, with the models of its task worktree's place.
 
 A Run here:
 
@@ -86,7 +89,7 @@ A Run here:
 3. fills the prompt from the chosen template, with `{{branch}}` that worktree's current branch, only as text;
 4. launches the agent chosen for the task there, in a new tab that Orca shows, and that worktree becomes the selected one. An agent already running there keeps running beside it.
 
-The template and agent start as on any card: the ones you chose on it while the panel is open, else the default template and that template's Agent. Kickoff doesn't remember which template a Start or a Run here used.
+The template and the agent choice start as on any card: the ones you chose on it while the panel is open, else the default template and that template's agent choice. Kickoff doesn't remember which template a Start or a Run here used.
 
 While it runs, the card says *Running … here*. A failure shows on the card, as a failed Start does. It creates no worktree, no branch and no link, and Kickoff keeps no record of it, so the task can be run here again, or, if it was not started, started. When the launched skill creates a worktree linked to the task, the card shows it as started.
 

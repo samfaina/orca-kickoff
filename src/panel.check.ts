@@ -367,8 +367,7 @@ export default defineCheck({
     },
     requests: answers(ready(web, 'github', githubTasks))
   },
-  // Two templates: the cards show Run here and Start, both outline, beside the template and agent
-  // Selects.
+  // Two templates: the cards show Run here and Start, both outline, beside the template Select.
   // The Prompt templates view has no New worktree switch.
   'run-here': {
     storage: {
@@ -389,8 +388,8 @@ export default defineCheck({
     requests: answers(ready(web, 'github', githubTasks.slice(0, 3)))
   },
   // Two templates, #42 started with Claude running in its task worktree: its card keeps the
-  // worktree link and the agent line, then the template and agent Selects and Run here, whose
-  // tooltip names the task worktree, and no Start. The other cards show Run here and Start.
+  // worktree link and the agent line, then the template Select and Run here, whose tooltip names
+  // the task worktree, no Start, and its summary. The other cards show Run here and Start.
   'run-here-started': {
     storage: {
       settings: {
@@ -413,11 +412,12 @@ export default defineCheck({
       })
     )
   },
-  // Two templates, the default one set to Codex: each card shows the template Select, the agent
-  // Select on Codex, Run here and Start. A card set to another agent on its Select, such as Claude
-  // on #41, keeps Run here, and the template keeps Codex; a card set to the other template shows
-  // its agent, Orca default.
-  'card-agent': {
+  // Two templates, the default one set to Claude · Opus 5.5 · High: each card shows the template
+  // Select, Run here and Start, then its summary, closed, saying so. Opened, it shows the Agent,
+  // Model and Effort and the arguments the launch passes Orca. A card set to another model, such
+  // as Sonnet on #41, keeps Run here, and the template keeps Opus; a card set to the other template
+  // shows its agent choice, Codex.
+  'card-choice': {
     storage: {
       settings: {
         version: 1,
@@ -425,8 +425,8 @@ export default defineCheck({
           [web.id]: {
             providers: {},
             templates: [
-              { id: 'ship', name: 'Ship', text: '/ship-tickets {{task_key}}', agent: { agent: 'codex' } },
-              { id: 'fix', name: 'Fix', text: 'Fix {{task_key}}' }
+              { id: 'ship', name: 'Ship', text: '/ship-tickets {{task_key}}', agent: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' } },
+              { id: 'fix', name: 'Fix', text: 'Fix {{task_key}}', agent: { agent: 'codex' } }
             ],
             defaultTemplateId: 'ship'
           }
