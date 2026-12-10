@@ -2,7 +2,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { JsonValue } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { CliError, cliFailureMessage, type RunCli } from './cli'
-import type { LinearChoicesResult, StartEnded, Task, TaskList } from './protocol'
+import type { AgentChoice, LinearChoicesResult, StartEnded, Task, TaskList } from './protocol'
 import { MAX_DESCRIPTION } from './template'
 import { activateWith } from './worker'
 
@@ -1646,6 +1646,241 @@ test("agents.load answers a failure as data: a setup's failed command, or an old
   })
   const noOrca = await start({ ...ORCA_OK, 'orca worktree list': new CliError('orca failed: Orca is not running.') })
   assert.deepEqual(await noOrca.worker.request('agents.load', {}), { kind: 'error', message: 'orca failed: Orca is not running.' })
+})
+
+const effort = (value: string, label: string) => ({ value, label })
+const LOW = effort('low', 'Low')
+const MEDIUM = effort('medium', 'Medium')
+const HIGH = effort('high', 'High')
+
+/** `orca agent models --json` answering `models`, as Orca 1.4.304 does (docs/reference.md). */
+const agentModels = (agent: string, models: object[]) =>
+  wrap({ agent, origin: 'probe', models, fastModeSupport: 'none', fetchedAt: 1765400000000, listingNamesConfiguredModel: false, modelsDifferByWorkspace: true })
+
+/** A Claude-like catalog, with invented ids next to Orca's public ones: a current model, an older
+ *  one without Extra high, a model with no efforts, and an alias. */
+const CLAUDE_MODELS = agentModels('claude', [
+  {
+    id: 'claude-opus-5-5',
+    resolvedModel: 'claude-opus-5-5',
+    label: 'Opus 5.5',
+    description: 'The strongest model.',
+    isDefault: false,
+    efforts: [LOW, MEDIUM, HIGH, effort('xhigh', 'Extra high'), effort('max', 'Max')],
+    defaultEffort: 'high',
+    declaredDefaultEffort: null
+  },
+  { id: 'claude-sonnet-5-5', resolvedModel: 'claude-sonnet-5-5', label: 'Sonnet 5.5', description: '', isDefault: true, efforts: [LOW, MEDIUM, HIGH] },
+  { id: 'claude-haiku-5-5', resolvedModel: 'claude-haiku-5-5', label: 'Haiku 5.5', description: '', isDefault: false, efforts: [] },
+  { id: 'opus', resolvedModel: 'claude-opus-5-5', label: 'Opus', description: 'Alias.', isDefault: false, efforts: [LOW, HIGH] }
+])
+
+/** An OpenCode-like catalog: `provider/model` ids, every model with a `default` effort, one without
+ *  a label, and one whose efforts Orca doesn't know. */
+const OPENCODE_MODELS = agentModels('opencode', [
+  { id: 'opencode/example-free', label: 'Example Free', isDefault: false, efforts: [effort('default', 'Default'), HIGH, effort('minimal', 'Minimal')] },
+  { id: 'opencode/example-pro', isDefault: false, efforts: [effort('default', 'Default')] },
+  { id: 'acme/example-new', label: 'Example New', isDefault: false, efforts: [effort('default', 'Default'), HIGH], effortsKnown: false }
+])
+
+const modelChecks = (calls: Call[]) => calls.filter((call) => call.args[0] === 'agent' && call.args[1] === 'models').map((call) => call.args)
+
+test("models.load answers a Claude-like catalog's models in Orca's order, with their labels and efforts", async () => {
+  const { worker } = await start({ ...ORCA_OK, 'orca agent models': CLAUDE_MODELS })
+  assert.deepEqual(await worker.request('models.load', { agent: 'claude', setup: 'worktree:r1::/src/web' }), {
+    kind: 'ready',
+    models: [
+      { id: 'claude-opus-5-5', label: 'Opus 5.5', efforts: [LOW, MEDIUM, HIGH, effort('xhigh', 'Extra high'), effort('max', 'Max')] },
+      { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', efforts: [LOW, MEDIUM, HIGH] },
+      { id: 'claude-haiku-5-5', label: 'Haiku 5.5', efforts: [] },
+      { id: 'opus', label: 'Opus', efforts: [LOW, HIGH] }
+    ]
+  })
+})
+
+test("models.load drops OpenCode's literal default effort, names a model without a label by its id, and gives a model with unknown efforts none", async () => {
+  const { worker } = await start({ ...ORCA_OK, 'orca agent models': OPENCODE_MODELS })
+  assert.deepEqual(await worker.request('models.load', { agent: 'opencode', setup: 'worktree:r1::/src/web' }), {
+    kind: 'ready',
+    models: [
+      { id: 'opencode/example-free', label: 'Example Free', efforts: [HIGH, effort('minimal', 'Minimal')] },
+      { id: 'opencode/example-pro', label: 'opencode/example-pro', efforts: [] },
+      { id: 'acme/example-new', label: 'Example New', efforts: [] }
+    ]
+  })
+})
+
+test('models.load reads the agent on a worktree of the setup asked for, by its id', async () => {
+  const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree list': twoSetups(inWsl42), 'orca agent models': CLAUDE_MODELS })
+  assert.equal((await worker.request('models.load', { agent: 'claude', setup: 'setup-wsl' })).kind, 'ready')
+  assert.equal((await worker.request('models.load', { agent: 'codex', setup: 'setup-notes' })).kind, 'ready')
+  assert.deepEqual(modelChecks(calls), [
+    ['agent', 'models', '--agent', 'claude', '--worktree', 'id:r9::/wsl/web', '--json'],
+    ['agent', 'models', '--agent', 'codex', '--worktree', 'id:r2::/src/notes', '--json']
+  ])
+})
+
+test('models.load answers none for an agent that takes no model and for an Orca without the command', async () => {
+  const unsupported = new CliError('orca failed: Agent opencode2 does not support --model at launch.', false, 'capability_unsupported')
+  const older = new CliError('orca failed: Unknown command: agent models', false, 'invalid_argument')
+  for (const failure of [unsupported, older]) {
+    const { worker } = await start({ ...ORCA_OK, 'orca agent models': failure })
+    assert.deepEqual(await worker.request('models.load', { agent: 'opencode2', setup: 'worktree:r1::/src/web' }), { kind: 'none' })
+  }
+})
+
+test("models.load answers other failures as an error with Orca's message, and a setup Orca lists no worktree of", async () => {
+  const cases = [
+    { answer: new CliError('orca failed: Agent gemini is disabled on this host.', false, 'agent_unconfigured'), message: 'orca failed: Agent gemini is disabled on this host.' },
+    { answer: new CliError('orca failed: Unknown TUI agent "nope"', false, 'invalid_argument'), message: 'orca failed: Unknown TUI agent "nope"' },
+    { answer: new CliError("orca didn't answer in time.", true), message: "orca didn't answer in time." },
+    { answer: 'Unknown command', message: "orca returned output Kickoff couldn't read. Update orca and try again." }
+  ]
+  for (const { answer, message } of cases) {
+    const { worker } = await start({ ...ORCA_OK, 'orca agent models': answer })
+    assert.deepEqual(await worker.request('models.load', { agent: 'gemini', setup: 'worktree:r1::/src/web' }), { kind: 'error', message })
+  }
+  const { worker, calls } = await start({ ...ORCA_OK, 'orca agent models': CLAUDE_MODELS })
+  assert.deepEqual(await worker.request('models.load', { agent: 'claude', setup: 'setup-gone' }), {
+    kind: 'error',
+    message: "Orca lists no worktree of this project's setup, so Kickoff can't read the agent's models there."
+  })
+  assert.deepEqual(modelChecks(calls), [])
+  const noOrca = await start({ ...ORCA_OK, 'orca worktree list': new CliError('orca failed: Orca is not running.') })
+  assert.deepEqual(await noOrca.worker.request('models.load', { agent: 'claude', setup: 'setup-win' }), { kind: 'error', message: 'orca failed: Orca is not running.' })
+})
+
+/** The web project with the initial template, `choice` its agent choice. */
+const withChoice = (choice: AgentChoice) => ({
+  settings: { version: 1, projects: { 'github:acme/web': { providers: {}, templates: [{ id: 'default', name: 'Default', text: 'Complete {{task_key}}: {{task_url}}', agent: choice } ] } } }
+})
+
+/** The arguments of a launch from `--agent` up to the `--worktree` or `--prompt` after it. */
+const agentFlags = (args: string[]) => {
+  const from = args.indexOf('--agent')
+  const to = args.findIndex((arg, index) => index > from && (arg === '--worktree' || arg === '--prompt'))
+  return args.slice(from, to)
+}
+
+/** `orca agent installed` listing Claude, marked default, and OpenCode. */
+const CLAUDE_AND_OPENCODE = wrap({ agents: [{ id: 'claude', name: 'Claude', default: true }, { id: 'opencode', name: 'OpenCode', default: false }] })
+
+const ORCA_MODELS = { ...ORCA_OK, 'orca worktree create': CREATED, 'orca agent models': CLAUDE_MODELS }
+
+test("a Start passes the model and the effort of the template's agent choice after the agent, reading the models of the setup it creates in", async () => {
+  const cases = [
+    { choice: { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'low' }, flags: ['--agent', 'claude', '--model', 'claude-sonnet-5-5', '--effort', 'low'] },
+    { choice: { agent: 'claude', model: 'claude-opus-5-5' }, flags: ['--agent', 'claude', '--model', 'claude-opus-5-5'] },
+    { choice: { agent: 'claude', model: 'opus', effort: 'high' }, flags: ['--agent', 'claude', '--model', 'opus', '--effort', 'high'] }
+  ]
+  for (const { choice, flags } of cases) {
+    const { worker, calls } = await start(ORCA_MODELS, { storage: withChoice(choice) })
+    assert.deepEqual(await worker.request('task.start', startWeb42), { ok: true, underWay: true })
+    assert.deepEqual(agentFlags(creates(calls)[0].args), flags)
+    assert.deepEqual(modelChecks(calls), [['agent', 'models', '--agent', 'claude', '--worktree', 'id:r1::/src/web', '--json']])
+  }
+})
+
+test('a Start of a choice that names no model passes no --model or --effort, and reads no models', async () => {
+  for (const choice of [{ agent: 'claude' }, { agent: 'orca-default' }]) {
+    const { worker, calls } = await start(ORCA_MODELS, { storage: withChoice(choice) })
+    await worker.request('task.start', startWeb42)
+    assert.deepEqual(agentFlags(creates(calls)[0].args), ['--agent', 'claude'])
+    assert.deepEqual(modelChecks(calls), [])
+  }
+})
+
+test("a Start and a Run here launch the card's model and effort in place of the template's", async () => {
+  const card = { agent: 'claude', model: 'claude-opus-5-5', effort: 'max' }
+  const started = await start(ORCA_MODELS, { storage: withChoice({ agent: 'claude', model: 'claude-sonnet-5-5', effort: 'low' }) })
+  await started.worker.request('task.start', { ...startWeb42, agent: card })
+  assert.deepEqual(agentFlags(creates(started.calls)[0].args), ['--agent', 'claude', '--model', 'claude-opus-5-5', '--effort', 'max'])
+
+  const here = await start({ ...ORCA_MODELS, 'orca worktree ps': psWith('web'), 'orca agent launch': LAUNCHED }, { storage: shipWith('codex') })
+  assert.deepEqual(await here.worker.request('task.runHere', { ...runWeb42, agent: card }), { ok: true })
+  assert.deepEqual(agentFlags(launches(here.calls)[0].args), ['--agent', 'claude', '--model', 'claude-opus-5-5', '--effort', 'max'])
+})
+
+test("a Start fails, creating nothing, for a model the agent's models don't list, or an effort the model doesn't", async () => {
+  const cases = [
+    {
+      choice: { agent: 'claude', model: 'claude-opus-4-1', effort: 'high' },
+      message: "claude-opus-4-1 isn't available for claude: choose another model on the task's card or in the prompt template."
+    },
+    {
+      choice: { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'max' },
+      message: "max isn't available for claude-sonnet-5-5: choose another effort on the task's card or in the prompt template."
+    },
+    {
+      choice: { agent: 'claude', model: 'claude-haiku-5-5', effort: 'low' },
+      message: "low isn't available for claude-haiku-5-5: choose another effort on the task's card or in the prompt template."
+    }
+  ]
+  for (const { choice, message } of cases) {
+    const { worker, calls } = await start(ORCA_MODELS, { storage: withChoice(choice) })
+    assert.deepEqual(await worker.request('task.start', startWeb42), { ok: false, message })
+    assert.equal(creates(calls).length, 0)
+  }
+})
+
+test("a Start passes the model and the effort to Orca as they are when the models can't be read, or an older Orca can't list them", async () => {
+  const failures = [
+    new CliError('orca failed: Orca is not running.'),
+    new CliError('orca failed: Unknown command: agent models', false, 'invalid_argument'),
+    new CliError('orca failed: Agent claude does not support --model at launch.', false, 'capability_unsupported')
+  ]
+  for (const failure of failures) {
+    const { worker, calls } = await start({ ...ORCA_MODELS, 'orca agent models': failure }, { storage: withChoice({ agent: 'claude', model: 'claude-opus-9', effort: 'turbo' }) })
+    assert.deepEqual(await worker.request('task.start', startWeb42), { ok: true, underWay: true })
+    assert.deepEqual(agentFlags(creates(calls)[0].args), ['--agent', 'claude', '--model', 'claude-opus-9', '--effort', 'turbo'])
+  }
+})
+
+test('a Start of OpenCode with a model fails, creating nothing, while a Run here of it launches the model', async () => {
+  const answers = { ...ORCA_OK, 'orca agent installed': CLAUDE_AND_OPENCODE, 'orca agent models': OPENCODE_MODELS, 'orca worktree create': CREATED }
+  const choice = { agent: 'opencode', model: 'opencode/example-free', effort: 'high' }
+  const started = await start(answers, { storage: withChoice(choice) })
+  assert.deepEqual(await started.worker.request('task.start', startWeb42), {
+    ok: false,
+    message: "OpenCode can't take a model when Orca creates the worktree: choose Default, or start the task and then Run here."
+  })
+  assert.equal(creates(started.calls).length, 0)
+
+  const plain = await start(answers, { storage: withChoice({ agent: 'opencode' }) })
+  assert.deepEqual(await plain.worker.request('task.start', startWeb42), { ok: true, underWay: true })
+  assert.deepEqual(agentFlags(creates(plain.calls)[0].args), ['--agent', 'opencode'])
+
+  const here = await start({ ...answers, 'orca worktree ps': psWith('web'), 'orca agent launch': LAUNCHED }, { storage: shipWith('claude') })
+  assert.deepEqual(await here.worker.request('task.runHere', { ...runWeb42, agent: choice }), { ok: true })
+  assert.deepEqual(agentFlags(launches(here.calls)[0].args), ['--agent', 'opencode', '--model', 'opencode/example-free', '--effort', 'high'])
+})
+
+test("a Run here reads the models in the worktree it launches in, fails for a model or an effort they don't list, and passes them as they are when they can't be read", async () => {
+  const shipChoice = (agent: Record<string, string>) =>
+    shipTemplate({ templates: [{ id: 't-ship', name: 'Ship', text: '/ship-tickets {{task_key}} on {{branch}} in {{repo}}', agent }] })
+  const answers = { ...ORCA_OK, 'orca worktree list': worktreesWith(started42), 'orca worktree ps': PS_STARTED, 'orca agent launch': LAUNCHED, 'orca agent models': CLAUDE_MODELS }
+  const startedRun = { ...runWeb42, taskWorktreeId: 'r1::/src/web-42' }
+
+  const named = await start(answers, { storage: shipChoice({ agent: 'claude', model: 'claude-sonnet-5-5', effort: 'medium' }) })
+  assert.deepEqual(await named.worker.request('task.runHere', startedRun), { ok: true })
+  assert.deepEqual(agentFlags(launches(named.calls)[0].args), ['--agent', 'claude', '--model', 'claude-sonnet-5-5', '--effort', 'medium'])
+  assert.deepEqual(modelChecks(named.calls), [['agent', 'models', '--agent', 'claude', '--worktree', 'id:r1::/src/web-42', '--json']])
+
+  const missing = await start(answers, { storage: shipChoice({ agent: 'claude', model: 'claude-sonnet-5-5', effort: 'xhigh' }) })
+  assert.deepEqual(await missing.worker.request('task.runHere', startedRun), {
+    ok: false,
+    message: "xhigh isn't available for claude-sonnet-5-5: choose another effort on the task's card or in the prompt template."
+  })
+  assert.equal(launches(missing.calls).length, 0)
+
+  const unreadable = await start({ ...answers, 'orca agent models': new CliError('orca failed: Orca is not running.') }, { storage: shipChoice({ agent: 'claude', model: 'claude-opus-9' }) })
+  assert.deepEqual(await unreadable.worker.request('task.runHere', startedRun), { ok: true })
+  assert.deepEqual(agentFlags(launches(unreadable.calls)[0].args), ['--agent', 'claude', '--model', 'claude-opus-9'])
+
+  const plain = await start(answers, { storage: shipChoice({ agent: 'claude' }) })
+  assert.deepEqual(await plain.worker.request('task.runHere', startedRun), { ok: true })
+  assert.deepEqual(agentFlags(launches(plain.calls)[0].args), ['--agent', 'claude'])
+  assert.deepEqual(modelChecks(plain.calls), [])
 })
 
 test("a Start with an agent passes it in place of the template's agent choice, and the template doesn't change", async () => {

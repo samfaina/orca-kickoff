@@ -4,7 +4,8 @@
 import { readFile } from 'node:fs/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { aboutKickoff, manifestUrl, type About } from './about'
-import { agentInstalledArgs, parseAvailableAgents, resolveAgent } from './agent'
+import { agentInstalledArgs, agentModelsArgs, modelsFailure, parseAgentModels, parseAvailableAgents } from './agent'
+import { agentWithModel, resolveAgent } from './agent-choice'
 import { projectBranchSettings } from './branch-settings'
 import { CliError, cleanMessage, systemRunCli, type RunCli } from './cli'
 import { startBranch, worktreeName } from './naming'
@@ -41,11 +42,13 @@ import {
   trackerOf,
   type ActionResult,
   type ActiveProjectResult,
+  type AgentChoice,
   type AgentsResult,
   type JiraSitesResult,
   type LaunchRequest,
   type RunHereRequest,
   type LinearChoicesResult,
+  type ModelsResult,
   type SetupAgentsResult,
   type ProjectRef,
   type ProjectSettings,
@@ -79,6 +82,9 @@ const TIMEOUT_GUARD_MS = 5 * 60_000
 
 /** Why the agents of the selected worktree's setup can't be read when no worktree is selected. */
 const NO_ACTIVE_WORKTREE = "No worktree is selected in Orca, so Kickoff can't read the agents Orca can start there."
+
+/** Why an agent's models can't be read in a project host setup Orca lists no worktree of. */
+const NO_SETUP_WORKTREE = "Orca lists no worktree of this project's setup, so Kickoff can't read the agent's models there."
 
 export type WorkerDependencies = {
   run: RunCli
@@ -148,6 +154,37 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       }
       const setups = await Promise.all([...readOn].map(async ([setup, worktreeId]) => [setup, await readAgents(worktreeId)] as const))
       return { kind: 'ready', selected: setupOf(selected), setups: Object.fromEntries(setups) }
+    } catch (error) {
+      return { kind: 'error', message: messageOf(error) }
+    }
+  }
+
+  /** The models of the agent `agent` in the project host setup of the worktree `worktreeId`, read
+   *  each time they are asked for. A failure is data. */
+  async function readModels(agent: string, worktreeId: string): Promise<ModelsResult> {
+    try {
+      return parseAgentModels(await run('orca', agentModelsArgs(agent, worktreeId)))
+    } catch (error) {
+      return modelsFailure(error instanceof CliError ? error.code : null, messageOf(error))
+    }
+  }
+
+  /** What resolving the agent choice `chosen` for a launch in the worktree `worktreeId` needs, read
+   *  together: the agents Orca can start in its setup, and the models of the chosen agent there,
+   *  only when the choice names a model. */
+  async function readLaunchChoices(chosen: AgentChoice | undefined, worktreeId: string): Promise<{ agents: AgentsResult; models?: ModelsResult }> {
+    const agent = agentWithModel(chosen)
+    const [agents, models] = await Promise.all([readAgents(worktreeId), agent !== null ? readModels(agent, worktreeId) : undefined])
+    return models ? { agents, models } : { agents }
+  }
+
+  /** The models of the agent `agent` in the project host setup `setup`, read on the first worktree
+   *  Orca lists in it, as `agents.load` reads each setup once. A failure is data. */
+  async function loadModels(agent: string, setup: string): Promise<ModelsResult> {
+    try {
+      const worktree = parseWorktrees(await run('orca', WORKTREE_LIST_ARGS)).find((candidate) => setupOf(candidate) === setup)
+      if (!worktree) return { kind: 'error', message: NO_SETUP_WORKTREE }
+      return await readModels(agent, worktree.id)
     } catch (error) {
       return { kind: 'error', message: messageOf(error) }
     }
@@ -277,9 +314,10 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       // Never another template: the person chose this one for this task, own or global.
       const template = findTemplate(settings, globalTemplates(stored), templateId)
       if (!template) return { ok: false, message: TEMPLATE_GONE }
-      const agents = await readAgents(where.worktreeId)
-      // The agent chosen on the task's card, else the template's agent choice.
-      const agent = resolveAgent(choice ?? template.agent, agents)
+      // The agent choice made on the task's card, else the template's.
+      const chosen = choice ?? template.agent
+      const { agents, models } = await readLaunchChoices(chosen, where.worktreeId)
+      const agent = resolveAgent(chosen, agents, { models, start: true })
       if (!agent.ok) return agent
       // The project's own branch settings, or the global ones, as stored, name both.
       const branchSettings = projectBranchSettings(settings, globalSettings(stored).branch)
@@ -290,7 +328,17 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       // {{branch}} is the branch as filled in, without a -2 Orca may add: the prompt comes first.
       const prompt = buildPrompt(template.text, task, project, branch ?? name, settings)
       if (!prompt.ok) return prompt
-      const args = worktreeCreateArgs({ projectId, setupId: where.setupId, name, branch, task, agent: agent.agent, prompt: prompt.prompt })
+      const args = worktreeCreateArgs({
+        projectId,
+        setupId: where.setupId,
+        name,
+        branch,
+        task,
+        agent: agent.agent,
+        model: agent.model,
+        effort: agent.effort,
+        prompt: prompt.prompt
+      })
       creating.set(id, { projectId, taskKey: task.key })
       void createAndPostEnd(id, args, { projectId, taskKey: task.key })
       return { ok: true, underWay: true }
@@ -351,15 +399,16 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       const where = runHereDestination({ projectId, task, taskWorktreeId, ...state })
       if (!where.ok) return where
       const settings = projectSettings(stored, projectId)
-      // The launch runs in the destination, so its setup's agents are the ones to check, as the
-      // task's card offered them.
-      const agents = await readAgents(where.destination.worktreeId)
       const template = findTemplate(settings, globalTemplates(stored), templateId)
+      // The agent choice made on the task's card, else the template's.
+      const chosen = choice ?? template?.agent
+      // The launch runs in the destination, so its setup's agents and models are the ones to check,
+      // as the task's card offered them.
+      const { agents, models } = await readLaunchChoices(chosen, where.destination.worktreeId)
       const launch = runHereLaunch({
         destination: where.destination,
         task,
-        // The agent chosen on the task's card, else the template's agent choice.
-        agent: resolveAgent(choice ?? template?.agent, agents),
+        agent: resolveAgent(chosen, agents, { models }),
         template,
         keys: settings
       })
@@ -454,6 +503,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
   orca.panels.handle('jira.sites', () => jiraSites())
   orca.panels.handle('linear.choices', ({ workspaceId, team }) => linearChoices(workspaceId, team))
   orca.panels.handle('agents.load', () => loadAgents())
+  orca.panels.handle('models.load', ({ agent, setup }) => loadModels(agent, setup))
   orca.panels.handle('task.start', startTask)
   orca.panels.handle('task.runHere', runHere)
   orca.panels.handle('starts.load', ({ projectId }) => ({ starting: startsUnderWay(projectId) }))

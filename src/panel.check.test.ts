@@ -36,6 +36,7 @@ const PANEL_REQUESTS = Object.keys({
   'jira.sites': true,
   'linear.choices': true,
   'agents.load': true,
+  'models.load': true,
   'task.start': true,
   'task.runHere': true,
   'starts.load': true,
@@ -69,6 +70,15 @@ test("available-agents opens the Prompt templates view on a template whose Agent
   assert.deepEqual(options.map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Codex', 'GitHub Copilot'])
   assert.equal(shown.valueOf({ type: 'Select', label: 'Agent' }), 'codex')
   assert.equal(shown.find({ type: 'Text', text: "Couldn't read Orca's agents." }), null)
+})
+
+test('template-model opens the Prompt templates view on a template whose agent choice is Claude · Sonnet 5.5 · Low, with the arguments its launch passes', async () => {
+  const shown = await render('template-model')
+  await shown.press({ type: 'IconButton', label: 'Prompt templates' })
+  assert.equal(shown.valueOf({ type: 'Select', label: 'Agent' }), 'claude')
+  assert.equal(shown.valueOf({ type: 'Select', label: 'Model' }), 'claude-sonnet-5-5')
+  assert.equal(shown.valueOf({ type: 'Select', label: 'Effort' }), 'low')
+  assert.equal(shown.find({ type: 'CodeView', label: 'Launch arguments' })?.props.code, '--agent claude --model claude-sonnet-5-5 --effort low')
 })
 
 test('github-ready lists the issues of a GitHub project, each with Start, with one assignee, several or none', async () => {

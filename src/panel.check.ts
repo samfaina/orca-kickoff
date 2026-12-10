@@ -12,6 +12,7 @@ import {
   type Filter,
   type JiraProviderId,
   type LinearChoicesResult,
+  type ModelsResult,
   type ProjectRef,
   type ProviderId,
   type Task,
@@ -39,6 +40,32 @@ const AVAILABLE_AGENTS: SetupAgentsResult = {
       ]
     }
   }
+}
+
+/** Claude's models in `SETUP`, a short invented catalog; the other agents take no model here. */
+const CLAUDE_MODELS: ModelsResult = {
+  kind: 'ready',
+  models: [
+    {
+      id: 'claude-opus-5-5',
+      label: 'Opus 5.5',
+      efforts: [
+        { value: 'low', label: 'Low' },
+        { value: 'medium', label: 'Medium' },
+        { value: 'high', label: 'High' },
+        { value: 'max', label: 'Max' }
+      ]
+    },
+    {
+      id: 'claude-sonnet-5-5',
+      label: 'Sonnet 5.5',
+      efforts: [
+        { value: 'low', label: 'Low' },
+        { value: 'medium', label: 'Medium' },
+        { value: 'high', label: 'High' }
+      ]
+    }
+  ]
 }
 
 /** What the Linear query form offers in the invented Acme workspace: its teams and Linear projects,
@@ -75,6 +102,7 @@ function answers(tasks: TaskList): MockRequests {
     'jira.sites': { kind: 'ready', sites: [{ id: 'site-1', name: 'example.atlassian.net' }] },
     'linear.choices': linearChoices,
     'agents.load': AVAILABLE_AGENTS,
+    'models.load': ({ agent }) => (agent === 'claude' ? CLAUDE_MODELS : { kind: 'none' }),
     'task.start': { ok: false, message: 'Starting is off in check scenarios.' },
     'task.runHere': { ok: false, message: 'Running here is off in check scenarios.' },
     'worktree.open': { ok: false, message: 'Opening a worktree is off in check scenarios.' },
@@ -300,6 +328,22 @@ export default defineCheck({
   'available-agents': {
     storage: {
       settings: { version: 1, projects: { [web.id]: { providers: {}, templates: [{ id: 'ship', name: 'Ship', text: '/ship-tickets {{task_key}}', agent: { agent: 'codex' } }] } } }
+    },
+    requests: answers(ready(web, 'github', githubTasks.slice(0, 2)))
+  },
+  // A template set to Claude · Sonnet 5.5 · Low: "Prompt templates" in the header opens the view on
+  // it, its Model and Effort under the Agent, and the arguments its launch passes Orca.
+  'template-model': {
+    storage: {
+      settings: {
+        version: 1,
+        projects: {
+          [web.id]: {
+            providers: {},
+            templates: [{ id: 'pr', name: 'Open PR', text: '/ship {{task_key}}', agent: { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'low' } }]
+          }
+        }
+      }
     },
     requests: answers(ready(web, 'github', githubTasks.slice(0, 2)))
   },
