@@ -1408,17 +1408,64 @@ test("Start creates a linked worktree with Orca's default agent and the filled-i
   assert.equal(create.timeoutMs, 600_000)
 })
 
-test("Start uses the project's template and agent choice, and a project stored with the old \"none\" launches Orca's default agent", async () => {
-  const storage = (agent: string) => ({
-    settings: { version: 1, projects: { 'github:acme/web': { providers: {}, agent, template: 'Fix {{ task_title }} in {{repo}}' } } }
+test("Start uses the template's text and agent choice, and a template without one launches Orca's default agent", async () => {
+  const storage = (agent?: { agent: string }) => ({
+    settings: {
+      version: 1,
+      projects: { 'github:acme/web': { providers: {}, templates: [{ id: 'default', name: 'Default', text: 'Fix {{ task_title }} in {{repo}}', ...(agent ? { agent } : {}) }] } }
+    }
   })
-  const codex = await start({ ...ORCA_OK, 'orca worktree create': CREATED }, { storage: storage('codex') })
+  const codex = await start({ ...ORCA_OK, 'orca worktree create': CREATED }, { storage: storage({ agent: 'codex' }) })
   await codex.worker.request('task.start', startWeb42)
   assert.deepEqual(creates(codex.calls)[0].args.slice(-4), ['--agent', 'codex', '--prompt', 'Fix Add dark mode in acme/web'])
 
-  const none = await start({ ...ORCA_OK, 'orca worktree create': CREATED }, { storage: storage('none') })
-  await none.worker.request('task.start', startWeb42)
-  assert.deepEqual(creates(none.calls)[0].args.slice(-4), ['--agent', 'claude', '--prompt', 'Fix Add dark mode in acme/web'])
+  for (const agent of [undefined, { agent: 'orca-default' }]) {
+    const orcaDefault = await start({ ...ORCA_OK, 'orca worktree create': CREATED }, { storage: storage(agent) })
+    assert.deepEqual(await orcaDefault.worker.request('task.start', startWeb42), { ok: true, underWay: true })
+    assert.deepEqual(creates(orcaDefault.calls)[0].args.slice(-4), ['--agent', 'claude', '--prompt', 'Fix Add dark mode in acme/web'])
+  }
+})
+
+test('Start launches the agent stored for the project before templates had one, and Orca\'s default agent for the old "none"', async () => {
+  const storage = (agent: string) => ({
+    settings: { version: 1, projects: { 'github:acme/web': { providers: {}, agent, template: 'Fix {{ task_title }} in {{repo}}' } } }
+  })
+  for (const [stored, launched] of [['codex', 'codex'], ['none', 'claude'], ['orca-default', 'claude']]) {
+    const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree create': CREATED }, { storage: storage(stored) })
+    await worker.request('task.start', startWeb42)
+    assert.deepEqual(creates(calls)[0].args.slice(-4), ['--agent', launched, '--prompt', 'Fix Add dark mode in acme/web'])
+  }
+})
+
+test("Start launches the card's agent choice, else the chosen template's, else Orca's default agent", async () => {
+  const storage: Record<string, JsonValue> = {
+    settings: {
+      version: 1,
+      projects: {
+        'github:acme/web': {
+          providers: {},
+          templates: [
+            { id: 't-impl', name: 'Implement', text: 'a', agent: { agent: 'codex' } },
+            { id: 't-triage', name: 'Triage', text: 'b', agent: { agent: 'gemini' } },
+            { id: 't-plain', name: 'Plain', text: 'c' }
+          ],
+          defaultTemplateId: 't-impl'
+        }
+      }
+    }
+  }
+  const cases = [
+    { templateId: 't-triage', agent: undefined, launched: 'gemini' },
+    { templateId: 't-plain', agent: undefined, launched: 'claude' },
+    { templateId: 't-triage', agent: { agent: 'codex' }, launched: 'codex' },
+    { templateId: 't-triage', agent: { agent: 'orca-default' }, launched: 'claude' }
+  ]
+  for (const { templateId, agent, launched } of cases) {
+    const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree create': CREATED }, { storage })
+    assert.deepEqual(await worker.request('task.start', { ...startWeb42, templateId, ...(agent ? { agent } : {}) }), { ok: true, underWay: true })
+    assert.equal(flagValue(creates(calls)[0].args, '--agent'), launched, `${templateId} ${JSON.stringify(agent)}`)
+    assert.deepEqual(worker.host.data().storage, storage)
+  }
 })
 
 const twoTemplates = {
@@ -1505,7 +1552,10 @@ test('Start of a project Orca no longer has fails in its answer, without creatin
 
 const agentChecks = (calls: Call[]) => calls.filter((call) => call.args[0] === 'agent' && call.args[1] === 'installed').map((call) => call.args)
 
-const withAgent = (agent: string) => ({ settings: { version: 1, projects: { 'github:acme/web': { providers: {}, agent } } } })
+/** The web project with the initial template, `agent` its agent choice. */
+const withAgent = (agent: string) => ({
+  settings: { version: 1, projects: { 'github:acme/web': { providers: {}, templates: [{ id: 'default', name: 'Default', text: 'Complete {{task_key}}: {{task_url}}', agent: { agent } }] } } }
+})
 
 /** Claude, Codex and Gemini, Claude marked default, as `installedAgents()` lists them. */
 const THREE_AGENTS = {
@@ -1598,23 +1648,23 @@ test("agents.load answers a failure as data: a setup's failed command, or an old
   assert.deepEqual(await noOrca.worker.request('agents.load', {}), { kind: 'error', message: 'orca failed: Orca is not running.' })
 })
 
-test("a Start with an agent passes it in place of the project's agent choice, and Project settings don't change", async () => {
+test("a Start with an agent passes it in place of the template's agent choice, and the template doesn't change", async () => {
   const storage = withAgent('codex')
   const named = await start({ ...ORCA_OK, 'orca worktree create': CREATED }, { storage })
-  assert.deepEqual(await named.worker.request('task.start', { ...startWeb42, agent: 'gemini' }), { ok: true, underWay: true })
+  assert.deepEqual(await named.worker.request('task.start', { ...startWeb42, agent: { agent: 'gemini' } }), { ok: true, underWay: true })
   assert.equal(flagValue(creates(named.calls)[0].args, '--agent'), 'gemini')
   assert.deepEqual(named.worker.host.data().storage, storage)
 
   const orcaDefault = await start({ ...ORCA_OK, 'orca worktree create': CREATED }, { storage })
-  await orcaDefault.worker.request('task.start', { ...startWeb42, agent: 'orca-default' })
+  await orcaDefault.worker.request('task.start', { ...startWeb42, agent: { agent: 'orca-default' } })
   assert.equal(flagValue(creates(orcaDefault.calls)[0].args, '--agent'), 'claude')
 })
 
 test("a Start with an agent Orca can't start fails with #140's message, creating nothing", async () => {
   const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree create': CREATED }, { storage: withAgent('codex') })
-  assert.deepEqual(await worker.request('task.start', { ...startWeb42, agent: 'opencode' }), {
+  assert.deepEqual(await worker.request('task.start', { ...startWeb42, agent: { agent: 'opencode' } }), {
     ok: false,
-    message: "opencode isn't available in Orca: choose another agent on the task's card or in Project settings."
+    message: "opencode isn't available in Orca: choose another agent on the task's card or in the prompt template."
   })
   assert.equal(creates(calls).length, 0)
 })
@@ -1645,7 +1695,7 @@ const agentsBySetup = (args: string[]) =>
 test("a Start creates the worktree in the project host setup of the selected worktree, and checks the agent there", async () => {
   const answers = { ...ORCA_OK, 'orca worktree list': twoSetups(), 'orca agent installed': agentsBySetup, 'orca worktree create': CREATED }
   const wsl = await start({ ...answers, 'orca worktree ps': psSelecting('r9::/wsl/web') })
-  assert.deepEqual(await wsl.worker.request('task.start', { ...startWeb42, agent: 'claude' }), {
+  assert.deepEqual(await wsl.worker.request('task.start', { ...startWeb42, agent: { agent: 'claude' } }), {
     ok: false,
     message: "Orca can't start any agent where this task launches: install one there, or turn one on in Orca's Settings → Agents."
   })
@@ -1653,7 +1703,7 @@ test("a Start creates the worktree in the project host setup of the selected wor
   assert.equal(creates(wsl.calls).length, 0)
 
   const windows = await start({ ...answers, 'orca worktree ps': psSelecting('r1::/src/web') })
-  assert.deepEqual(await windows.worker.request('task.start', { ...startWeb42, agent: 'claude' }), { ok: true, underWay: true })
+  assert.deepEqual(await windows.worker.request('task.start', { ...startWeb42, agent: { agent: 'claude' } }), { ok: true, underWay: true })
   assert.deepEqual(agentChecks(windows.calls), [['agent', 'installed', '--worktree', 'id:r1::/src/web', '--json']])
   const args = creates(windows.calls)[0].args
   assert.equal(flagValue(args, '--project-host-setup'), 'setup-win')
@@ -1685,18 +1735,18 @@ test("a Start with an agent Orca can't start fails with a message naming it, cre
   const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree create': CREATED }, { storage: withAgent('opencode') })
   assert.deepEqual(await worker.request('task.start', startWeb42), {
     ok: false,
-    message: "opencode isn't available in Orca: choose another agent on the task's card or in Project settings."
+    message: "opencode isn't available in Orca: choose another agent on the task's card or in the prompt template."
   })
   assert.equal(creates(calls).length, 0)
 })
 
 test('a Start with "Orca default" fails, creating nothing, when no agent is marked default or the agents can\'t be read', async () => {
   const unmarked = await start({ ...ORCA_OK, 'orca agent installed': installedAgents(null), 'orca worktree create': CREATED })
-  assert.deepEqual(await unmarked.worker.request('task.start', startWeb42), { ok: false, message: "Orca has no default agent: choose one on the task's card or in Project settings." })
+  assert.deepEqual(await unmarked.worker.request('task.start', startWeb42), { ok: false, message: "Orca has no default agent: choose one on the task's card or in the prompt template." })
   const failed = await start({ ...ORCA_OK, 'orca agent installed': new CliError('orca failed: ssh_host_not_served'), 'orca worktree create': CREATED })
   assert.deepEqual(await failed.worker.request('task.start', startWeb42), {
     ok: false,
-    message: "Couldn't read Orca's default agent: choose an agent in Project settings. orca failed: ssh_host_not_served"
+    message: "Couldn't read Orca's default agent: choose an agent in the prompt template. orca failed: ssh_host_not_served"
   })
   for (const { calls } of [unmarked, failed]) assert.equal(creates(calls).length, 0)
 })
@@ -1891,6 +1941,10 @@ const shipTemplate = (project: Record<string, unknown> = {}) => ({
   }
 })
 
+/** `shipTemplate` with `agent` the Ship template's agent choice. */
+const shipWith = (agent: string) =>
+  shipTemplate({ templates: [{ id: 't-ship', name: 'Ship', text: '/ship-tickets {{task_key}} on {{branch}} in {{repo}}', agent: { agent } }] })
+
 const runWeb42 = { projectId: 'github:acme/web', task: issue42, templateId: 't-ship', taskWorktreeId: null }
 
 /** `worktree ps` with the web project's main worktree selected on `main`, and #42's task worktree
@@ -1983,9 +2037,10 @@ test('Run here checks the agent in the setup of the active worktree, read on it 
 
 test('Run here refuses, launching nothing, with an Orca default that is not set, also in a project stored with the old "none", or an agent Orca can\'t start', async () => {
   const cases = [
-    { agents: installedAgents(null), storage: shipTemplate({ agent: 'none' }), message: "Orca has no default agent: choose one on the task's card or in Project settings." },
-    { agents: installedAgents(null), storage: shipTemplate(), message: "Orca has no default agent: choose one on the task's card or in Project settings." },
-    { agents: installedAgents(), storage: shipTemplate({ agent: 'opencode' }), message: "opencode isn't available in Orca: choose another agent on the task's card or in Project settings." }
+    { agents: installedAgents(null), storage: shipTemplate({ agent: 'none' }), message: "Orca has no default agent: choose one on the task's card or in the prompt template." },
+    { agents: installedAgents(null), storage: shipTemplate(), message: "Orca has no default agent: choose one on the task's card or in the prompt template." },
+    { agents: installedAgents(null), storage: shipWith('orca-default'), message: "Orca has no default agent: choose one on the task's card or in the prompt template." },
+    { agents: installedAgents(), storage: shipWith('opencode'), message: "opencode isn't available in Orca: choose another agent on the task's card or in the prompt template." }
   ]
   for (const { agents, storage, message } of cases) {
     const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree ps': psWith('web'), 'orca agent installed': agents, 'orca agent launch': LAUNCHED }, { storage })
@@ -1994,26 +2049,41 @@ test('Run here refuses, launching nothing, with an Orca default that is not set,
   }
 })
 
-test("Run here with an agent launches it in place of the project's agent choice, and Project settings don't change", async () => {
+test("Run here launches the card's agent choice, else the template's, else Orca's default agent, and the template doesn't change", async () => {
   const ORCA_HERE = { ...ORCA_OK, 'orca worktree ps': psWith('web'), 'orca agent launch': LAUNCHED }
-  for (const [stored, agent, launched] of [['orca-default', 'codex', 'codex'], ['codex', 'orca-default', 'claude']] as const) {
-    const storage = shipTemplate({ agent: stored })
+  const cases = [
+    { storage: shipWith('gemini'), agent: undefined, launched: 'gemini' },
+    { storage: shipTemplate(), agent: undefined, launched: 'claude' },
+    { storage: shipWith('orca-default'), agent: { agent: 'codex' }, launched: 'codex' },
+    { storage: shipWith('codex'), agent: { agent: 'orca-default' }, launched: 'claude' }
+  ]
+  for (const { storage, agent, launched } of cases) {
     const { worker, calls } = await start(ORCA_HERE, { storage })
-    assert.deepEqual(await worker.request('task.runHere', { ...runWeb42, agent }), { ok: true })
+    assert.deepEqual(await worker.request('task.runHere', { ...runWeb42, ...(agent ? { agent } : {}) }), { ok: true })
     assert.equal(flagValue(launches(calls)[0].args, '--agent'), launched)
     assert.deepEqual(worker.host.data().storage, storage)
   }
 })
 
-test("Run here with an agent Orca can't start refuses, launching nothing, whatever the project's agent choice", async () => {
+test("Run here with an agent Orca can't start refuses, launching nothing, whatever the template's agent choice", async () => {
   const cases = [
-    { agent: 'opencode', message: "opencode isn't available in Orca: choose another agent on the task's card or in Project settings." }
+    { agent: { agent: 'opencode' }, message: "opencode isn't available in Orca: choose another agent on the task's card or in the prompt template." }
   ]
   for (const { agent, message } of cases) {
-    const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree ps': psWith('web'), 'orca agent launch': LAUNCHED }, { storage: shipTemplate({ agent: 'codex' }) })
+    const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree ps': psWith('web'), 'orca agent launch': LAUNCHED }, { storage: shipWith('codex') })
     assert.deepEqual(await worker.request('task.runHere', { ...runWeb42, agent }), { ok: false, message })
     assert.equal(launches(calls).length, 0)
   }
+})
+
+test('a Start or a Run here with a template that no longer exists says so, also when Orca has no default agent', async () => {
+  const answers = { ...ORCA_OK, 'orca worktree ps': psWith('web'), 'orca agent installed': installedAgents(null), 'orca worktree create': CREATED, 'orca agent launch': LAUNCHED }
+  const gone = { ok: false, message: 'The prompt template you chose no longer exists — pick another one.' }
+  const here = await start(answers, { storage: shipTemplate() })
+  assert.deepEqual(await here.worker.request('task.runHere', { ...runWeb42, templateId: 't-gone' }), gone)
+  const started = await start(answers, { storage: shipTemplate() })
+  assert.deepEqual(await started.worker.request('task.start', { ...startWeb42, templateId: 't-gone' }), gone)
+  assert.equal(launches(here.calls).length + creates(started.calls).length, 0)
 })
 
 test("Run here refuses, launching nothing, a template that no longer exists, a prompt over the limit, and an Orca default whose agents can't be read", async () => {
@@ -2030,7 +2100,7 @@ test("Run here refuses, launching nothing, a template that no longer exists, a p
   const unreadable = await start({ ...ORCA_HERE, 'orca agent installed': new CliError('orca failed: Orca is not running.') }, { storage: shipTemplate() })
   assert.deepEqual(await unreadable.worker.request('task.runHere', runWeb42), {
     ok: false,
-    message: "Couldn't read Orca's default agent: choose an agent in Project settings. orca failed: Orca is not running."
+    message: "Couldn't read Orca's default agent: choose an agent in the prompt template. orca failed: Orca is not running."
   })
   for (const { calls } of [gone, long, unreadable]) assert.equal(launches(calls).length, 0)
 })

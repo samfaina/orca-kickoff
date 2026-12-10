@@ -116,35 +116,35 @@ async function settle(): Promise<void> {
 
 test('a change saves itself once its timer of SAVE_DELAY_MS fires', async () => {
   const { saver, storage, timers } = setup()
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   assert.deepEqual(timers.delays(), [SAVE_DELAY_MS])
   assert.equal(storage.project('github:acme/web'), undefined)
   timers.fire()
   await settle()
-  assert.equal(storage.project('github:acme/web')?.agent, 'codex')
+  assert.equal(storage.project('github:acme/web')?.jiraProjectKey, 'WEB')
 })
 
 test("a later change restarts the timer, and the save writes both changes of the project, the later on top, keeping the providers either changed", async () => {
   const { saver, storage, timers } = setup()
-  saver.change('github:acme/web', { agent: 'codex', providers: { 'jira-twg': { site: '', profile: 'work' } } })
-  saver.change('github:acme/web', { agent: 'claude', providers: { 'jira-orca': { siteId: 'site-2' } } })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB', providers: { 'jira-twg': { site: '', profile: 'work' } } })
+  saver.change('github:acme/web', { jiraProjectKey: 'APP', providers: { 'jira-orca': { siteId: 'site-2' } } })
   assert.deepEqual(timers.delays(), [SAVE_DELAY_MS])
   timers.fire()
   await settle()
   assert.deepEqual(storage.project('github:acme/web'), {
     providers: { 'jira-twg': { site: '', profile: 'work' }, 'jira-orca': { siteId: 'site-2' } },
-    agent: 'claude'
+    jiraProjectKey: 'APP'
   })
 })
 
 test('a failed timed save keeps its changes pending under the ones made meanwhile, and rejects nowhere', async () => {
   const { saver, storage, timers, reports } = setup()
   storage.holdWrites()
-  saver.change('github:acme/web', { agent: 'codex', defaultTemplateId: 't-triage' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB', defaultTemplateId: 't-triage' })
   timers.fire()
   await settle()
   assert.equal(storage.held(), 1)
-  saver.change('github:acme/web', { agent: 'claude' })
+  saver.change('github:acme/web', { jiraProjectKey: 'APP' })
   storage.failHeld(quotaExceeded())
   await settle()
   assert.deepEqual(reports, ['timed save failed: quota_exceeded'])
@@ -152,18 +152,18 @@ test('a failed timed save keeps its changes pending under the ones made meanwhil
   await settle()
   storage.release()
   await settle()
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, agent: 'claude', defaultTemplateId: 't-triage' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, jiraProjectKey: 'APP', defaultTemplateId: 't-triage' })
   assert.deepEqual(reports, ['timed save failed: quota_exceeded', 'saved'])
 })
 
 test('Save now saves every pending change at once and cancels the timer', async () => {
   const { saver, storage, timers, reports } = setup()
-  saver.change('github:acme/web', { agent: 'codex' })
-  saver.change('github:acme/api', { agent: 'gemini' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
+  saver.change('github:acme/api', { jiraProjectKey: 'API' })
   await saver.saveNow()
   assert.deepEqual(timers.delays(), [])
-  assert.equal(storage.project('github:acme/web')?.agent, 'codex')
-  assert.equal(storage.project('github:acme/api')?.agent, 'gemini')
+  assert.equal(storage.project('github:acme/web')?.jiraProjectKey, 'WEB')
+  assert.equal(storage.project('github:acme/api')?.jiraProjectKey, 'API')
   assert.deepEqual(storage.log, ['get settings', 'set settings'])
   assert.deepEqual(reports, ['saved'])
 })
@@ -171,18 +171,18 @@ test('Save now saves every pending change at once and cancels the timer', async 
 test('a failed Save now rejects with the failure, reports no timed save, and keeps the changes for the next save', async () => {
   const { saver, storage, reports } = setup()
   storage.failWrites = true
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   await assert.rejects(saver.saveNow(), /Storage is full/)
   assert.deepEqual(reports, [])
   storage.failWrites = false
   await saver.saveNow()
-  assert.equal(storage.project('github:acme/web')?.agent, 'codex')
+  assert.equal(storage.project('github:acme/web')?.jiraProjectKey, 'WEB')
 })
 
 test("two saves asked for at once write one after the other, and neither loses the other's change", async () => {
   const { saver, storage, timers } = setup()
   storage.holdWrites()
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   timers.fire()
   await settle()
   saver.change('github:acme/web', { defaultTemplateId: 't-impl' })
@@ -194,7 +194,7 @@ test("two saves asked for at once write one after the other, and neither loses t
   assert.deepEqual(storage.log, ['get settings', 'set settings', 'get settings', 'set settings'])
   storage.release()
   await now
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, agent: 'codex', defaultTemplateId: 't-impl' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, jiraProjectKey: 'WEB', defaultTemplateId: 't-impl' })
 })
 
 test("a write of a project's changes saves the pending changes first, then computes its change from the settings with them, in one turn of the queue", async () => {
@@ -204,11 +204,11 @@ test("a write of a project's changes saves the pending changes first, then compu
   const seen: unknown[] = []
   const writing = saver.writeProjectAndGlobal('github:acme/web', (project) => {
     seen.push(project.defaultTemplateId)
-    return { answer: 'written', project: { agent: 'codex' } }
+    return { answer: 'written', project: { jiraProjectKey: 'WEB' } }
   })
   await settle()
   // A save asked for while the project's write runs waits for both of its writes.
-  saver.change('github:acme/web', { agent: 'gemini' })
+  saver.change('github:acme/web', { jiraProjectKey: 'API' })
   const after = saver.saveNow()
   storage.release()
   await settle()
@@ -219,14 +219,14 @@ test("a write of a project's changes saves the pending changes first, then compu
   assert.deepEqual(seen, ['t-impl'])
   storage.release()
   await after
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, defaultTemplateId: 't-impl', agent: 'gemini' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, defaultTemplateId: 't-impl', jiraProjectKey: 'API' })
   assert.deepEqual(reports, ['saved', 'saved'])
 })
 
 test("a write of a project's changes whose save of the pending changes fails rejects, writes no change of its own, and keeps them pending", async () => {
   const { saver, storage } = setup()
   storage.failWrites = true
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   let computed = false
   await assert.rejects(
     saver.writeProjectAndGlobal('github:acme/web', () => {
@@ -238,18 +238,18 @@ test("a write of a project's changes whose save of the pending changes fails rej
   assert.equal(computed, false)
   storage.failWrites = false
   await saver.saveNow()
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, agent: 'codex' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, jiraProjectKey: 'WEB' })
 })
 
 test("a failed save after a write that changed nothing still keeps its changes pending", async () => {
   const { saver, storage } = setup()
   await saver.writeProjectAndGlobal('github:acme/web', () => ({ answer: null }))
   storage.failWrites = true
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   await assert.rejects(saver.saveNow(), /Storage is full/)
   storage.failWrites = false
   await saver.saveNow()
-  assert.equal(storage.project('github:acme/web')?.agent, 'codex')
+  assert.equal(storage.project('github:acme/web')?.jiraProjectKey, 'WEB')
 })
 
 const implement = { id: 't-impl', name: 'Implement', text: 'a' }
@@ -265,25 +265,25 @@ const moveImplement = (project: ProjectSettings, global: GlobalSettings) => ({
 test("a write of a project's changes and global ones saves the pending changes first, then writes both, computed from the settings as stored, in one write", async () => {
   const { saver, storage, reports } = setup()
   storage.seed({ version: 1, projects: { 'github:acme/web': { providers: {}, templates: [implement] } }, global: { templates: [review] } })
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   const seen: unknown[] = []
   const answer = await saver.writeProjectAndGlobal('github:acme/web', (project, global) => {
-    seen.push(project.agent, global.templates)
+    seen.push(project.jiraProjectKey, global.templates)
     return moveImplement(project, global)
   })
   assert.equal(answer, 'moved')
-  assert.deepEqual(seen, ['codex', [review]])
+  assert.deepEqual(seen, ['WEB', [review]])
   assert.deepEqual(storage.log, ['get settings', 'set settings', 'get settings', 'set settings'])
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, templates: [], agent: 'codex' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, templates: [], jiraProjectKey: 'WEB' })
   assert.deepEqual(storage.global(), { templates: [review, implement] })
   assert.deepEqual(reports, ['saved'])
 })
 
 test('a write of global changes alone keeps every project as stored', async () => {
   const { saver, storage } = setup()
-  storage.seed({ version: 1, projects: { 'github:acme/api': { providers: {}, agent: 'gemini' } }, global: { templates: [review] } })
+  storage.seed({ version: 1, projects: { 'github:acme/api': { providers: {}, jiraProjectKey: 'API' } }, global: { templates: [review] } })
   await saver.writeProjectAndGlobal('github:acme/web', () => ({ answer: null, global: { templates: [] } }))
-  assert.deepEqual(storage.project('github:acme/api'), { providers: {}, agent: 'gemini' })
+  assert.deepEqual(storage.project('github:acme/api'), { providers: {}, jiraProjectKey: 'API' })
   assert.equal(storage.project('github:acme/web'), undefined)
   assert.deepEqual(storage.global(), { templates: [] })
 })
@@ -291,7 +291,7 @@ test('a write of global changes alone keeps every project as stored', async () =
 test('a move whose write fails rejects and leaves the template where it was, in the project and not global', async () => {
   const { saver, storage } = setup()
   storage.seed({ version: 1, projects: { 'github:acme/web': { providers: {}, templates: [implement] } }, global: { templates: [review] } })
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   storage.holdWrites()
   const moving = saver.writeProjectAndGlobal('github:acme/web', moveImplement)
   await settle()
@@ -300,7 +300,7 @@ test('a move whose write fails rejects and leaves the template where it was, in 
   await settle()
   storage.failHeld(quotaExceeded())
   await assert.rejects(moving, /Storage is full/)
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, templates: [implement], agent: 'codex' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, templates: [implement], jiraProjectKey: 'WEB' })
   assert.deepEqual(storage.global(), { templates: [review] })
 })
 
@@ -308,7 +308,7 @@ test('a move whose save of the pending changes fails computes nothing, leaves th
   const { saver, storage } = setup()
   storage.seed({ version: 1, projects: { 'github:acme/web': { providers: {}, templates: [implement] } }, global: { templates: [review] } })
   storage.failWrites = true
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   let computed = false
   await assert.rejects(
     saver.writeProjectAndGlobal('github:acme/web', (project, global) => {
@@ -322,7 +322,7 @@ test('a move whose save of the pending changes fails computes nothing, leaves th
   assert.deepEqual(storage.global(), { templates: [review] })
   storage.failWrites = false
   await saver.saveNow()
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, templates: [implement], agent: 'codex' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, templates: [implement], jiraProjectKey: 'WEB' })
   assert.deepEqual(storage.global(), { templates: [review] })
 })
 
@@ -344,14 +344,14 @@ test("a filter move is one write of the project's filters and the global ones, c
     projects: { 'github:acme/web': { providers: {}, filters: { jira: [board, mine] }, shownFilterId: { jira: 'f-board' } } },
     global: { templates: [review], filters: { github: [triage] } }
   })
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   assert.equal(await saver.writeProjectAndGlobal('github:acme/web', moveBoard(true)), 'f-board')
   assert.deepEqual(storage.log, ['get settings', 'set settings', 'get settings', 'set settings'])
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, filters: { jira: [mine] }, shownFilterId: { jira: 'f-board' }, agent: 'codex' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, filters: { jira: [mine] }, shownFilterId: { jira: 'f-board' }, jiraProjectKey: 'WEB' })
   assert.deepEqual(storage.global(), { templates: [review], filters: { github: [triage], jira: [board] } })
 
   assert.equal(await saver.writeProjectAndGlobal('github:acme/web', moveBoard(false)), 'f-board')
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, filters: { jira: [mine, board] }, shownFilterId: { jira: 'f-board' }, agent: 'codex' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, filters: { jira: [mine, board] }, shownFilterId: { jira: 'f-board' }, jiraProjectKey: 'WEB' })
   assert.deepEqual(storage.global(), { templates: [review], filters: { github: [triage], jira: [] } })
 })
 
@@ -415,28 +415,28 @@ test('a write whose compute gives no changes writes nothing more, and answers it
 test("a timed save, and a write of a project's changes alone, keep the global templates and filters", async () => {
   const { saver, storage, timers } = setup()
   storage.seed({ version: 1, projects: {}, global: { templates: [review], filters: { github: [triage] } } })
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   timers.fire()
   await settle()
   await saver.writeProjectAndGlobal('github:acme/web', () => ({ answer: null, project: { defaultTemplateId: 't-review' } }))
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, agent: 'codex', defaultTemplateId: 't-review' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, jiraProjectKey: 'WEB', defaultTemplateId: 't-review' })
   assert.deepEqual(storage.global(), { templates: [review], filters: { github: [triage] } })
 })
 
 test('unload saves the pending changes once and cancels the timer', async () => {
   const { saver, storage, timers } = setup()
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   saver.unload()
   assert.deepEqual(timers.delays(), [])
   await settle()
-  assert.equal(storage.project('github:acme/web')?.agent, 'codex')
+  assert.equal(storage.project('github:acme/web')?.jiraProjectKey, 'WEB')
   assert.deepEqual(storage.log, ['get settings', 'set settings'])
 })
 
 test('a failed unload save drops its changes, reports nothing, and rejects nowhere', async () => {
   const { saver, storage, reports } = setup()
   storage.failWrites = true
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   saver.unload()
   await settle()
   assert.deepEqual(storage.log, ['get settings', 'set settings'])
@@ -450,7 +450,7 @@ test('a failed unload save drops its changes, reports nothing, and rejects nowhe
 test("a change in project B after a failed save of project A keeps A's changes, and the next save writes both", async () => {
   const { saver, storage, timers, reports } = setup()
   storage.failWrites = true
-  saver.change('github:acme/web', { agent: 'codex' })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   timers.fire()
   await settle()
   assert.deepEqual(reports, ['timed save failed: quota_exceeded'])
@@ -458,7 +458,7 @@ test("a change in project B after a failed save of project A keeps A's changes, 
   saver.change('github:acme/api', { defaultTemplateId: 't-impl' })
   timers.fire()
   await settle()
-  assert.equal(storage.project('github:acme/web')?.agent, 'codex')
+  assert.equal(storage.project('github:acme/web')?.jiraProjectKey, 'WEB')
   assert.equal(storage.project('github:acme/api')?.defaultTemplateId, 't-impl')
   assert.deepEqual(reports, ['timed save failed: quota_exceeded', 'saved'])
 })
@@ -470,8 +470,8 @@ const globalBranchTemplate = (storage: ReturnType<typeof fakeStorage>) => (stora
 
 test('an edit of the global branch settings waits for the timed save with the pending project changes, and both land in one write, on top of the global ones as stored', async () => {
   const { saver, storage, timers, reports } = setup()
-  storage.seed({ version: 1, projects: { 'github:acme/api': { providers: {}, agent: 'gemini' } }, global: { templates: [review], branch: teamBranch } })
-  saver.change('github:acme/web', { agent: 'codex' })
+  storage.seed({ version: 1, projects: { 'github:acme/api': { providers: {}, jiraProjectKey: 'API' } }, global: { templates: [review], branch: teamBranch } })
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   saver.changeGlobalBranch({ branchTemplate: 'fix/{{task_key}}' })
   saver.changeGlobalBranch({ titleExclusion: '' })
   assert.deepEqual(timers.delays(), [SAVE_DELAY_MS])
@@ -480,8 +480,8 @@ test('an edit of the global branch settings waits for the timed save with the pe
   await settle()
   assert.deepEqual(storage.log, ['get settings', 'set settings'])
   assert.deepEqual(storage.global(), { templates: [review], branch: { branchTemplate: 'fix/{{task_key}}', branchTypeFallback: 'feature', titleExclusion: '' } })
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, agent: 'codex' })
-  assert.deepEqual(storage.project('github:acme/api'), { providers: {}, agent: 'gemini' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, jiraProjectKey: 'WEB' })
+  assert.deepEqual(storage.project('github:acme/api'), { providers: {}, jiraProjectKey: 'API' })
   assert.deepEqual(reports, ['saved'])
 })
 
@@ -535,16 +535,16 @@ test("adopting the global branch settings drops the project's own and keeps the 
   const { saver, storage } = setup()
   storage.seed({
     version: 1,
-    projects: { 'github:acme/web': { providers: {}, agent: 'codex', branchTemplate: 'mine', titleExclusion: '' } },
+    projects: { 'github:acme/web': { providers: {}, jiraProjectKey: 'WEB', branchTemplate: 'mine', titleExclusion: '' } },
     global: { branch: teamBranch }
   })
   await switchBranch(saver, 'github:acme/web', true)
   assert.deepEqual(storage.log, ['get settings', 'set settings'])
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, agent: 'codex', branchSettingsUsed: 'global' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, jiraProjectKey: 'WEB', branchSettingsUsed: 'global' })
   assert.deepEqual(storage.global(), { branch: teamBranch })
   await switchBranch(saver, 'github:acme/web', false)
   assert.deepEqual(storage.log, ['get settings', 'set settings', 'get settings', 'set settings'])
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, agent: 'codex', ...teamBranch, branchSettingsUsed: 'own' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, jiraProjectKey: 'WEB', ...teamBranch, branchSettingsUsed: 'own' })
   assert.deepEqual(storage.global(), { branch: teamBranch })
 })
 
@@ -567,13 +567,13 @@ for (const [what, seeded, on] of switchCases) {
     const { saver, storage } = setup()
     storage.seed(structuredClone(seeded))
     storage.failWrites = true
-    saver.change('github:acme/web', { agent: 'codex' })
+    saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
     await assert.rejects(switchBranch(saver, 'github:acme/web', on), /Storage is full/)
     assert.deepEqual(storage.project('github:acme/web'), seeded.projects['github:acme/web'])
     assert.deepEqual(storage.global(), seeded.global)
     storage.failWrites = false
     await saver.saveNow()
-    assert.deepEqual(storage.project('github:acme/web'), { ...seeded.projects['github:acme/web'], agent: 'codex' })
+    assert.deepEqual(storage.project('github:acme/web'), { ...seeded.projects['github:acme/web'], jiraProjectKey: 'WEB' })
     assert.deepEqual(storage.global(), seeded.global)
   })
 }
@@ -595,11 +595,11 @@ test('a publish whose own write fails, after the pending changes landed, rejects
 
 test('the settings as stored, with every pending change on top, show what was typed before it is saved', async () => {
   const { saver } = setup()
-  const stored = { version: 1 as const, projects: { 'github:acme/web': { providers: {}, agent: 'gemini' } }, global: { branch: teamBranch } }
-  saver.change('github:acme/web', { agent: 'codex' })
+  const stored = { version: 1 as const, projects: { 'github:acme/web': { providers: {}, jiraProjectKey: 'API' } }, global: { branch: teamBranch } }
+  saver.change('github:acme/web', { jiraProjectKey: 'WEB' })
   saver.changeGlobalBranch({ branchTypeFallback: 'chore' })
   const shown = saver.withPending(stored)
-  assert.deepEqual(shown.projects['github:acme/web'], { providers: {}, agent: 'codex' })
+  assert.deepEqual(shown.projects['github:acme/web'], { providers: {}, jiraProjectKey: 'WEB' })
   assert.deepEqual(shown.global, { branch: { ...teamBranch, branchTypeFallback: 'chore' } })
   assert.deepEqual(stored.global, { branch: teamBranch })
 })

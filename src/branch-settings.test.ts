@@ -5,7 +5,7 @@ import type { BranchSettings, ProjectSettings, Task } from './protocol'
 
 const team: BranchSettings = { branchTemplate: '{{branch_type}}/{{task_key}}', branchTypes: [{ issueType: 'Bug', branchType: 'bugfix' }], branchTypeFallback: 'feature' }
 const own: BranchSettings = { branchTemplate: 'mine/{{task_key}}', titleExclusion: '' }
-const bare: ProjectSettings = { providers: {}, agent: 'codex' }
+const bare: ProjectSettings = { providers: {}, jiraProjectKey: 'WEB' }
 const task: Pick<Task, 'tracker' | 'key' | 'title' | 'issueType'> = { tracker: 'jira', key: 'WEB-12', title: '[FE] Add dark mode', issueType: 'Bug' }
 
 test('a project with none of its own branch settings uses the global ones, and one with any of its own uses its own', () => {

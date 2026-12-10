@@ -61,9 +61,10 @@ test('needs-config opens Project settings with a tracker to choose', async () =>
   assert.equal(shown.valueOf({ label: 'Tracker' }), ':none')
 })
 
-test('available-agents opens Project settings with Codex chosen among Orca default named after Claude, and the three available agents', async () => {
+test("available-agents opens the Prompt templates view on a template whose Agent is Codex, among Orca default named after Claude and the three available agents", async () => {
   const shown = await render('available-agents')
-  assert.ok(shown.find({ type: 'Heading', text: 'Project settings' }))
+  await shown.press({ type: 'IconButton', label: 'Prompt templates' })
+  assert.ok(shown.find({ type: 'Heading', text: 'Prompt templates' }))
   const options = shown.find({ type: 'Select', label: 'Agent' })?.props.options as { label: string }[]
   assert.deepEqual(options.map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Codex', 'GitHub Copilot'])
   assert.equal(shown.valueOf({ type: 'Select', label: 'Agent' }), 'codex')
@@ -145,7 +146,7 @@ test("run-here-started shows #42's card started, with its worktree and agent, th
   assert.ok(shown.find({ role: 'button', label: 'Start #41' }))
 })
 
-test('card-agent offers each card the agent Select on Codex, with no None, and Run here; a card set to Claude keeps it, and Project settings keep Codex', async () => {
+test("card-agent offers each card the agent Select on its template's Codex, with no None, and Run here; a card set to Claude keeps it, the template keeps Codex, and another template shows its own", async () => {
   const shown = await render('card-agent')
   const options = shown.find({ type: 'Select', label: 'Agent for #41' })?.props.options as { label: string }[]
   assert.deepEqual(options.map((option) => option.label), ['Default', 'Claude', 'Codex', 'GitHub Copilot'])
@@ -155,7 +156,9 @@ test('card-agent offers each card the agent Select on Codex, with no None, and R
   await shown.select({ type: 'Select', label: 'Agent for #41' }, 'claude')
   assert.equal(runs().length, 3)
   assert.ok(runs().includes('Run #41 here'))
-  await shown.press({ type: 'IconButton', label: 'Project settings' })
+  await shown.select({ type: 'Select', label: 'Template for #42' }, 'fix')
+  assert.equal(shown.valueOf({ type: 'Select', label: 'Agent for #42' }), 'orca-default')
+  await shown.press({ type: 'IconButton', label: 'Prompt templates' })
   assert.equal(shown.valueOf({ type: 'Select', label: 'Agent' }), 'codex')
   assert.deepEqual(shown.errors, [])
   assert.deepEqual(shown.warnings, [])

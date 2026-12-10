@@ -37,13 +37,13 @@ test('unexpected fields of a project are dropped and the rest is kept', () => {
         providers: { 'jira-orca': { siteId: 7 }, 'jira-twg': { site: '', profile: '' } },
         shownFilterId: { jira: 3 },
         template: 42,
-        agent: 'codex'
+        jiraProjectKey: 'web'
       },
       [notes.id]: 'garbage'
     }
   })
   assert.deepEqual(settings.projects, {
-    [web.id]: { providers: { 'jira-twg': { site: '', profile: '' } }, agent: 'codex' }
+    [web.id]: { providers: { 'jira-twg': { site: '', profile: '' } }, jiraProjectKey: 'WEB' }
   })
 })
 
@@ -55,6 +55,91 @@ test('a project stored with the agent "none", from when there was "No agent", re
   assert.deepEqual(read, { providers: {} })
   const saved = JSON.parse(JSON.stringify(withProjectChanges({ version: 1, projects: { [web.id]: read } }, web.id, { defaultTemplateId: 't-ship' })))
   assert.deepEqual(saved.projects[web.id], { providers: {}, defaultTemplateId: 't-ship' })
+})
+
+test("a project's stored agent moves into each of its own templates without an agent choice, and saving writes no project agent", () => {
+  const read = readProject({
+    providers: {},
+    agent: 'codex',
+    templates: [
+      { id: 't-impl', name: 'Implement', text: 'a' },
+      { id: 't-ship', name: 'Ship', text: 'b', agent: { agent: 'claude', model: 'claude-opus-5-5' } }
+    ]
+  })
+  assert.deepEqual(read, {
+    providers: {},
+    templates: [
+      { id: 't-impl', name: 'Implement', text: 'a', agent: { agent: 'codex' } },
+      { id: 't-ship', name: 'Ship', text: 'b', agent: { agent: 'claude', model: 'claude-opus-5-5' } }
+    ]
+  })
+  const saved = JSON.parse(JSON.stringify(withProjectChanges({ version: 1, projects: { [web.id]: read } }, web.id, { defaultTemplateId: 't-ship' })))
+  assert.equal(saved.projects[web.id].agent, undefined)
+})
+
+test('a project that stored an agent and no templates gets the initial template with that agent', () => {
+  const initialWith = (agent: string) => [{ id: 'default', name: 'Default', text: 'Complete {{task_key}}: {{task_url}}', agent: { agent } }]
+  assert.deepEqual(readProject({ providers: {}, agent: 'codex' }), { providers: {}, templates: initialWith('codex') })
+  assert.deepEqual(readProject({ providers: {}, agent: 'codex', templates: [] }), { providers: {}, templates: initialWith('codex') })
+  // A template stored before several templates is the initial template, with its text.
+  assert.deepEqual(readProject({ providers: {}, agent: 'gemini', template: 'Fix' }), {
+    providers: {},
+    templates: [{ id: 'default', name: 'Default', text: 'Fix', agent: { agent: 'gemini' } }]
+  })
+})
+
+test('a project agent that is Orca default, "none" or empty moves nothing, and global templates never get one', () => {
+  for (const agent of ['orca-default', 'none', '', 7]) {
+    assert.deepEqual(readProject({ providers: {}, agent, templates: [{ id: 't-impl', name: 'Implement', text: 'a' }] }), {
+      providers: {},
+      templates: [{ id: 't-impl', name: 'Implement', text: 'a' }]
+    })
+    assert.deepEqual(readProject({ providers: {}, agent }), { providers: {} })
+  }
+  const review = { id: 't-review', name: 'Review', text: '' }
+  const read = readSettings({
+    version: 1,
+    projects: { [web.id]: { providers: {}, agent: 'codex', templates: [{ id: 't-impl', name: 'Implement', text: 'a' }] } },
+    global: { templates: [review] }
+  })
+  assert.deepEqual(globalTemplates(read), [review])
+  assert.deepEqual(read.projects[web.id].templates, [{ id: 't-impl', name: 'Implement', text: 'a', agent: { agent: 'codex' } }])
+})
+
+test("a project with only global templates lists no initial template, so its stored agent moves nowhere", () => {
+  const review = { id: 't-review', name: 'Review', text: '' }
+  const read = readSettings({ version: 1, projects: { [web.id]: { providers: {}, agent: 'codex' } }, global: { templates: [review] } })
+  assert.deepEqual(read.projects[web.id], { providers: {} })
+  assert.deepEqual(globalTemplates(read), [review])
+})
+
+test("templates' agent choices of the expected shape are kept, own and global, and the broken parts of the chain are dropped", () => {
+  const choices: [unknown, unknown][] = [
+    [{ agent: 'claude' }, { agent: 'claude' }],
+    [{ agent: 'orca-default' }, { agent: 'orca-default' }],
+    [{ agent: 'claude', model: 'claude-opus-5-5' }, { agent: 'claude', model: 'claude-opus-5-5' }],
+    [{ agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }, { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }],
+    // A model needs a named agent, and an effort a model.
+    [{ agent: 'orca-default', model: 'claude-opus-5-5', effort: 'high' }, { agent: 'orca-default' }],
+    [{ agent: 'claude', effort: 'high' }, { agent: 'claude' }],
+    [{ agent: 'claude', model: '', effort: 'high' }, { agent: 'claude' }],
+    [{ agent: 'claude', model: 'claude-opus-5-5', effort: '' }, { agent: 'claude', model: 'claude-opus-5-5' }],
+    // Anything else reads as no agent choice.
+    ['claude', undefined],
+    [{ agent: '' }, undefined],
+    [{ agent: 3 }, undefined],
+    [{ model: 'claude-opus-5-5' }, undefined],
+    [{ agent: 'claude', model: 5 }, undefined],
+    [{ agent: 'claude', model: 'claude-opus-5-5', effort: ['high'] }, undefined],
+    [null, undefined]
+  ]
+  for (const [stored, expected] of choices) {
+    const template = { id: 't-impl', name: 'Implement', text: 'a', agent: stored }
+    const read = readSettings({ version: 1, projects: { [web.id]: { providers: {}, templates: [template] } }, global: { templates: [{ ...template, id: 't-g' }] } })
+    const want = expected === undefined ? { id: 't-impl', name: 'Implement', text: 'a' } : { id: 't-impl', name: 'Implement', text: 'a', agent: expected }
+    assert.deepEqual(read.projects[web.id].templates, [want], JSON.stringify(stored))
+    assert.deepEqual(globalTemplates(read), [{ ...want, id: 't-g' }], JSON.stringify(stored))
+  }
 })
 
 /** The one filter that settings stored before filters read as. */
@@ -72,8 +157,8 @@ test('settings stored before filters read as one filter "Tasks" with the JQL que
     filters: tasksFilter(['project = WEB', '', 'labels = ui'])
   })
   // What the panel writes: the stored settings as read, with its changes on top.
-  const saved = JSON.parse(JSON.stringify(withProjectChanges({ version: 1, projects: { [web.id]: read } }, web.id, { agent: 'codex' })))
-  assert.deepEqual(saved.projects[web.id], { ...read, agent: 'codex' })
+  const saved = JSON.parse(JSON.stringify(withProjectChanges({ version: 1, projects: { [web.id]: read } }, web.id, { defaultTemplateId: 't-ship' })))
+  assert.deepEqual(saved.projects[web.id], { ...read, defaultTemplateId: 't-ship' })
 })
 
 test("a GitHub project's stored filters and the one shown are read apart from Jira's, and those of an unexpected shape are dropped", () => {
@@ -292,7 +377,7 @@ test("project changes keep the other projects, fields and providers' configurati
   const settings = {
     version: 1 as const,
     projects: {
-      [web.id]: { provider: 'jira-twg' as const, providers: { 'jira-twg': { site: '', profile: 'work' } }, agent: 'codex' },
+      [web.id]: { provider: 'jira-twg' as const, providers: { 'jira-twg': { site: '', profile: 'work' } }, jiraProjectKey: 'WEB' },
       [notes.id]: { providers: {}, templates: [{ id: 'default', name: 'Default', text: '' }] }
     }
   }
@@ -303,12 +388,12 @@ test("project changes keep the other projects, fields and providers' configurati
       [web.id]: {
         provider: 'jira-orca',
         providers: { 'jira-twg': { site: '', profile: 'work' }, 'jira-orca': { siteId: '' } },
-        agent: 'codex'
+        jiraProjectKey: 'WEB'
       },
       [notes.id]: { providers: {}, templates: [{ id: 'default', name: 'Default', text: '' }] }
     }
   })
-  assert.deepEqual(withProjectChanges(readSettings(null), 'repo:new', { agent: 'codex' }).projects['repo:new'], { providers: {}, agent: 'codex' })
+  assert.deepEqual(withProjectChanges(readSettings(null), 'repo:new', { jiraProjectKey: 'WEB' }).projects['repo:new'], { providers: {}, jiraProjectKey: 'WEB' })
 })
 
 /** The templates and default template of a project read from these stored settings, with no global
@@ -465,9 +550,9 @@ test('a list runs the non-blank queries of the filter it names, own or global, o
 
 test('global changes keep every project, and project changes keep the global templates', () => {
   const review = { id: 't-review', name: 'Review', text: '' }
-  const settings = { version: 1 as const, projects: { [web.id]: { providers: {}, agent: 'codex' } }, global: { templates: [review] } }
-  assert.deepEqual(withGlobalChanges(settings, { templates: [] }), { version: 1, projects: { [web.id]: { providers: {}, agent: 'codex' } }, global: { templates: [] } })
-  assert.deepEqual(withProjectChanges(settings, web.id, { agent: 'orca-default' }).global, { templates: [review] })
+  const settings = { version: 1 as const, projects: { [web.id]: { providers: {}, jiraProjectKey: 'WEB' } }, global: { templates: [review] } }
+  assert.deepEqual(withGlobalChanges(settings, { templates: [] }), { version: 1, projects: { [web.id]: { providers: {}, jiraProjectKey: 'WEB' } }, global: { templates: [] } })
+  assert.deepEqual(withProjectChanges(settings, web.id, { jiraProjectKey: 'API' }).global, { templates: [review] })
   assert.deepEqual(withGlobalChanges(readSettings(null), { templates: [review] }), { version: 1, projects: {}, global: { templates: [review] } })
 })
 
@@ -489,6 +574,6 @@ test('whether a project uses its own branch settings or the global ones is read 
 })
 
 test('a project change to undefined removes the field as stored', () => {
-  const settings = { version: 1 as const, projects: { [web.id]: { providers: {}, branchTemplate: 'x', agent: 'codex' } } }
-  assert.deepEqual(withProjectChanges(settings, web.id, { branchTemplate: undefined }).projects[web.id], { providers: {}, agent: 'codex' })
+  const settings = { version: 1 as const, projects: { [web.id]: { providers: {}, branchTemplate: 'x', jiraProjectKey: 'WEB' } } }
+  assert.deepEqual(withProjectChanges(settings, web.id, { branchTemplate: undefined }).projects[web.id], { providers: {}, jiraProjectKey: 'WEB' })
 })

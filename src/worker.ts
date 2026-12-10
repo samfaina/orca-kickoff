@@ -274,13 +274,13 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       // as the task's card offered them.
       const where = startSetup(project, task.key, worktrees, parseWorktreePs(statusesOut))
       if (!where.ok) return where
-      const agents = await readAgents(where.worktreeId)
-      // The agent chosen on the task's card, else the project's agent choice.
-      const agent = resolveAgent(choice ?? settings.agent, agents)
-      if (!agent.ok) return agent
       // Never another template: the person chose this one for this task, own or global.
       const template = findTemplate(settings, globalTemplates(stored), templateId)
       if (!template) return { ok: false, message: TEMPLATE_GONE }
+      const agents = await readAgents(where.worktreeId)
+      // The agent chosen on the task's card, else the template's agent choice.
+      const agent = resolveAgent(choice ?? template.agent, agents)
+      if (!agent.ok) return agent
       // The project's own branch settings, or the global ones, as stored, name both.
       const branchSettings = projectBranchSettings(settings, globalSettings(stored).branch)
       const name = worktreeName(task, branchSettings)
@@ -354,12 +354,13 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       // The launch runs in the destination, so its setup's agents are the ones to check, as the
       // task's card offered them.
       const agents = await readAgents(where.destination.worktreeId)
+      const template = findTemplate(settings, globalTemplates(stored), templateId)
       const launch = runHereLaunch({
         destination: where.destination,
         task,
-        // The agent chosen on the task's card, else the project's agent choice.
-        agent: resolveAgent(choice ?? settings.agent, agents),
-        template: findTemplate(settings, globalTemplates(stored), templateId),
+        // The agent chosen on the task's card, else the template's agent choice.
+        agent: resolveAgent(choice ?? template?.agent, agents),
+        template,
         keys: settings
       })
       if (!launch.ok) return launch

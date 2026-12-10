@@ -113,12 +113,12 @@ test("a Run here launches the agent in its destination with the prompt filled, {
 })
 
 test("a Run here launches nothing when the agent doesn't resolve, the template is gone or the prompt is over the limit", () => {
-  const noAgent = { ok: false as const, message: "Orca has no default agent: choose one on the task's card or in Project settings." }
+  const noAgent = { ok: false as const, message: "Orca has no default agent: choose one on the task's card or in the prompt template." }
   assert.deepEqual(runHereLaunch({ destination: toTask42, task: issue42, agent: noAgent, template: ship, keys: {} }), noAgent)
-  assert.deepEqual(runHereLaunch({ destination: toTask42, task: issue42, agent: { ok: true, agent: 'claude' }, template: undefined, keys: {} }), {
-    ok: false,
-    message: 'The prompt template you chose no longer exists — pick another one.'
-  })
+  const gone = { ok: false, message: 'The prompt template you chose no longer exists — pick another one.' }
+  assert.deepEqual(runHereLaunch({ destination: toTask42, task: issue42, agent: { ok: true, agent: 'claude' }, template: undefined, keys: {} }), gone)
+  // The agent may be the template's, so a template that is gone says so first.
+  assert.deepEqual(runHereLaunch({ destination: toTask42, task: issue42, agent: noAgent, template: undefined, keys: {} }), gone)
   const long = runHereLaunch({
     destination: toTask42,
     task: { ...issue42, description: 'x'.repeat(5000) },

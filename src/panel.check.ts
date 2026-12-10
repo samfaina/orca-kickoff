@@ -295,11 +295,13 @@ export default defineCheck({
   'no-project': { requests: answers({ kind: 'no-project' }) },
   // Project settings opens by itself, with a tracker to choose.
   'needs-config': { requests: answers({ kind: 'needs-config', project: notes }) },
-  // Project settings, open by itself, with Codex chosen as the agent among Orca default, named
-  // after Claude, and the three agents Orca can start by name.
+  // A template set to Codex: "Prompt templates" in the header opens the view on it, its Agent on
+  // Codex among Orca default, named after Claude, and the three agents Orca can start by name.
   'available-agents': {
-    storage: { settings: { version: 1, projects: { [notes.id]: { providers: {}, agent: 'codex' } } } },
-    requests: answers({ kind: 'needs-config', project: notes })
+    storage: {
+      settings: { version: 1, projects: { [web.id]: { providers: {}, templates: [{ id: 'ship', name: 'Ship', text: '/ship-tickets {{task_key}}', agent: { agent: 'codex' } }] } } }
+    },
+    requests: answers(ready(web, 'github', githubTasks.slice(0, 2)))
   },
   'github-ready': { requests: answers(ready(web, 'github', githubTasks)) },
   // One template of the project's own and two global ones: the cards' template Select lists the
@@ -367,9 +369,10 @@ export default defineCheck({
       })
     )
   },
-  // A project set to Codex, with two templates: each card shows the template Select, the agent
+  // Two templates, the default one set to Codex: each card shows the template Select, the agent
   // Select on Codex, Run here and Start. A card set to another agent on its Select, such as Claude
-  // on #41, keeps Run here; Project settings keep Codex.
+  // on #41, keeps Run here, and the template keeps Codex; a card set to the other template shows
+  // its agent, Orca default.
   'card-agent': {
     storage: {
       settings: {
@@ -377,9 +380,8 @@ export default defineCheck({
         projects: {
           [web.id]: {
             providers: {},
-            agent: 'codex',
             templates: [
-              { id: 'ship', name: 'Ship', text: '/ship-tickets {{task_key}}' },
+              { id: 'ship', name: 'Ship', text: '/ship-tickets {{task_key}}', agent: { agent: 'codex' } },
               { id: 'fix', name: 'Fix', text: 'Fix {{task_key}}' }
             ],
             defaultTemplateId: 'ship'

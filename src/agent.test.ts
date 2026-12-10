@@ -50,48 +50,43 @@ const agents = (defaultId: string | null): AgentsResult => ({
 
 const unreadable: AgentsResult = { kind: 'error', message: 'orca failed: Orca is not running.' }
 
-test('"none", the old "No agent", is no agent choice: like any agent Orca can\'t start, it fails with a message to choose another', () => {
-  assert.deepEqual(resolveAgent('none', agents('claude')), {
-    ok: false,
-    message: "none isn't available in Orca: choose another agent on the task's card or in Project settings."
-  })
-})
-
-test('"Orca default", also when unset, resolves to the agent marked default', () => {
-  assert.deepEqual(resolveAgent('orca-default', agents('gemini')), { ok: true, agent: 'gemini' })
+test('"Orca default", also with no agent choice, resolves to the agent marked default', () => {
+  assert.deepEqual(resolveAgent({ agent: 'orca-default' }, agents('gemini')), { ok: true, agent: 'gemini' })
   assert.deepEqual(resolveAgent(undefined, agents('claude')), { ok: true, agent: 'claude' })
 })
 
 test('"Orca default" with no agent marked default fails with a message to choose one, never guessing', () => {
-  const failure = { ok: false, message: "Orca has no default agent: choose one on the task's card or in Project settings." }
-  assert.deepEqual(resolveAgent('orca-default', agents(null)), failure)
+  const failure = { ok: false, message: "Orca has no default agent: choose one on the task's card or in the prompt template." }
+  assert.deepEqual(resolveAgent({ agent: 'orca-default' }, agents(null)), failure)
+  assert.deepEqual(resolveAgent(undefined, agents(null)), failure)
 })
 
 test('with no agent Orca can start, any choice fails with a message saying so, not one to choose another', () => {
   const failure = { ok: false, message: "Orca can't start any agent where this task launches: install one there, or turn one on in Orca's Settings → Agents." }
-  for (const choice of [undefined, 'orca-default', 'claude'] as const) {
+  for (const choice of [undefined, { agent: 'orca-default' }, { agent: 'claude' }]) {
     assert.deepEqual(resolveAgent(choice, { kind: 'ready', agents: [] }), failure)
   }
 })
 
 test('"Orca default" with a list that can\'t be read fails with a message and the reason', () => {
-  assert.deepEqual(resolveAgent('orca-default', unreadable), {
+  assert.deepEqual(resolveAgent({ agent: 'orca-default' }, unreadable), {
     ok: false,
-    message: "Couldn't read Orca's default agent: choose an agent in Project settings. orca failed: Orca is not running."
+    message: "Couldn't read Orca's default agent: choose an agent in the prompt template. orca failed: Orca is not running."
   })
 })
 
-test('an available agent resolves to itself', () => {
-  assert.deepEqual(resolveAgent('gemini', agents('claude')), { ok: true, agent: 'gemini' })
+test('an available agent resolves to itself, whatever model and effort the choice names', () => {
+  assert.deepEqual(resolveAgent({ agent: 'gemini' }, agents('claude')), { ok: true, agent: 'gemini' })
+  assert.deepEqual(resolveAgent({ agent: 'gemini', model: 'gemini-pro', effort: 'high' }, agents('claude')), { ok: true, agent: 'gemini' })
 })
 
 test("an agent the list doesn't have fails with a message naming it", () => {
-  assert.deepEqual(resolveAgent('codex', agents('claude')), {
+  assert.deepEqual(resolveAgent({ agent: 'codex' }, agents('claude')), {
     ok: false,
-    message: "codex isn't available in Orca: choose another agent on the task's card or in Project settings."
+    message: "codex isn't available in Orca: choose another agent on the task's card or in the prompt template."
   })
 })
 
 test("a named agent with a list that can't be read is passed to Orca as it is", () => {
-  assert.deepEqual(resolveAgent('codex', unreadable), { ok: true, agent: 'codex' })
+  assert.deepEqual(resolveAgent({ agent: 'codex' }, unreadable), { ok: true, agent: 'codex' })
 })

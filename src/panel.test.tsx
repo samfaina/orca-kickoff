@@ -1,6 +1,6 @@
 import { afterEach, assert, hostError, mockHost, mount as mountUntracked, test, type MockHost, type MockRequests, type TestPanel, type TestQuery, type TreeSnapshot } from 'orca/testing'
 import type { JsonValue } from 'orca'
-import type { AgentsResult, SetupAgentsResult, Task, TaskList, TaskWorktree } from './protocol'
+import type { AgentChoice, AgentsResult, SetupAgentsResult, Task, TaskList, TaskWorktree } from './protocol'
 import * as panel from './panel'
 import { SAVE_DELAY_MS } from './settings-save'
 import { MAX_DESCRIPTION } from './template'
@@ -691,13 +691,13 @@ test('the gear opens Project settings in place of the list, and Done goes back t
   assert.ok(view.find({ type: 'Text', text: 'Start' }))
   assert.ok(view.find({ type: 'Separator' }))
   assert.ok(view.find({ type: 'Select', label: 'Tracker' }))
-  assert.ok(view.find({ type: 'Select', label: 'Agent' }))
+  assert.ok(view.find({ type: 'Select', label: 'Default template' }))
 
   await view.press(done)
   assert.equal(view.find(settingsTitle), null)
   assert.ok(view.find({ type: 'Link', text: '#42' }))
   assert.equal(view.find({ type: 'Select', label: 'Tracker' }), null)
-  assert.equal(view.find({ type: 'Select', label: 'Agent' }), null)
+  assert.equal(view.find({ type: 'Select', label: 'Default template' }), null)
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
 })
@@ -1132,10 +1132,10 @@ function optionLabels(view: TestPanel, label: string): string[] {
   return (options ?? []).map((option) => option.label)
 }
 
-test('Project settings show the agent choice, and the default template with "Manage templates" beside it, in the same row', async () => {
+test('Project settings show the default template with "Manage templates" beside it, in the same row, and no agent choice', async () => {
   const { view } = await showWith({ 'tasks.load': ready([task('#42')]) })
   await view.press(gear)
-  assert.equal(view.valueOf({ type: 'Select', label: 'Agent' }), 'orca-default')
+  assert.equal(view.find({ type: 'Select', label: 'Agent' }), null)
   assert.equal(view.valueOf({ type: 'Select', label: 'Default template' }), 'default')
   assert.deepEqual(optionLabels(view, 'Default template'), ['Default'])
   const [row] = nodesIn(
@@ -1165,10 +1165,14 @@ const stored = (project: Record<string, JsonValue>) => ({ settings: { version: 1
 
 const twoTemplates = stored({ templates: [implement, triage], defaultTemplateId: 't-triage' })
 
-test("Project settings show the project's stored agent and default template", async () => {
-  const { view } = await showWith({ 'tasks.load': ready([task('#42')]) }, { settings: { ...twoTemplates.settings, projects: { 'github:acme/web': { ...twoTemplates.settings.projects['github:acme/web'], agent: 'codex' } } } })
+test("Project settings show the project's stored default template, and no agent choice or note about Orca's agents", async () => {
+  const { view } = await showWith(
+    { 'tasks.load': ready([task('#42')]), 'agents.load': { kind: 'error', message: 'orca failed: Unknown command.' } },
+    { settings: { ...twoTemplates.settings, projects: { 'github:acme/web': { ...twoTemplates.settings.projects['github:acme/web'], agent: 'codex' } } } }
+  )
   await view.press(gear)
-  assert.equal(view.valueOf({ type: 'Select', label: 'Agent' }), 'codex')
+  assert.equal(view.find({ type: 'Select', label: 'Agent' }), null)
+  assert.equal(view.find({ type: 'Text', text: "Couldn't read Orca's agents." }), null)
   assert.equal(view.valueOf({ type: 'Select', label: 'Default template' }), 't-triage')
   assert.deepEqual(optionLabels(view, 'Default template'), ['Implement', 'Triage'])
 })
@@ -1194,48 +1198,49 @@ function agentOptions(view: TestPanel): { value: string; label: string }[] {
 
 const agentsNote = { type: 'Text', text: "Couldn't read Orca's agents." }
 
-test("Project settings' Agent offers Orca default named after Orca's default agent and each available agent by name, and no \"No agent\"", async () => {
-  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('codex') })
-  await view.press(gear)
+/** A template with `agent` as its stored agent choice. */
+const withChoice = (template: { id: string; name: string; text: string }, agent: Record<string, string>) => ({ ...template, agent })
+
+test("the Prompt templates view's Agent, under the text, offers Orca default named after Orca's default agent and each available agent by name", async () => {
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('codex') }, twoTemplates)
+  await view.press(promptTemplates)
   assert.deepEqual(agentOptions(view), [
     { value: 'orca-default', label: 'Orca default (Codex)' },
     { value: 'claude', label: 'Claude' },
     { value: 'codex', label: 'Codex' },
     { value: 'gemini', label: 'Gemini' }
   ])
-  assert.equal(view.find(agentsNote), null)
-})
-
-test('a project stored with the old "No agent" shows Orca default, and its next save writes no "none"', async () => {
-  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents() }, stored({ ...twoTemplates.settings.projects['github:acme/web'], agent: 'none' }))
-  await view.press(gear)
   assert.equal(view.valueOf(agentSelect), 'orca-default')
-  assert.ok(!agentOptions(view).some((option) => option.value === 'none'))
-  await view.select({ type: 'Select', label: 'Default template' }, 't-impl')
-  await wait(800)
-  assert.deepEqual(storedProject(host), { providers: {}, templates: [implement, triage], defaultTemplateId: 't-impl' })
+  assert.equal(view.find(agentsNote), null)
+  const labels = nodesIn(view.tree(), (node) => node.type === 'Textarea' || node.type === 'Select').map((node) => node.props?.label)
+  assert.ok(labels.indexOf('Agent') > labels.indexOf('Text'), labels.join(', '))
+  // A new template starts with none.
+  await view.press(newTemplate)
+  assert.equal(view.valueOf(agentSelect), 'orca-default')
 })
 
 test('with no agent marked default, Orca default says it is not set', async () => {
   const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents(null) })
-  await view.press(gear)
+  await view.press(promptTemplates)
   assert.equal(agentOptions(view)[0].label, 'Orca default (not set)')
   assert.equal(view.valueOf(agentSelect), 'orca-default')
 })
 
-test("a stored agent that isn't available stays chosen, marked not available, and isn't changed", async () => {
-  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents() }, stored({ agent: 'opencode' }))
-  await view.press(gear)
+test("a template's agent that isn't available stays chosen, marked not available, and isn't changed", async () => {
+  const opencode = withChoice(implement, { agent: 'opencode' })
+  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents() }, stored({ templates: [opencode] }))
+  await view.press(promptTemplates)
   assert.equal(view.valueOf(agentSelect), 'opencode')
   assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Codex', 'Gemini', 'opencode (not available)'])
-  await wait(800)
-  assert.deepEqual(storedProject(host), { providers: {}, agent: 'opencode' })
+  await view.type({ type: 'Input', label: 'Name' }, 'Build', { replace: true })
+  await view.press(saveButton)
+  assert.deepEqual(storedProject(host), { providers: {}, templates: [{ ...opencode, name: 'Build' }], defaultTemplateId: 't-impl' })
 })
 
-test("when Orca's agents can't be read, Agent offers only Orca default and the stored choice, with a note", async () => {
+test("when Orca's agents can't be read, the template's Agent offers only Orca default and its choice, with a note", async () => {
   const failed = { kind: 'error', message: 'orca failed: Unknown command.' } as const
-  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': failed }, stored({ agent: 'codex' }))
-  await view.press(gear)
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': failed }, stored({ templates: [withChoice(implement, { agent: 'codex' })] }))
+  await view.press(promptTemplates)
   assert.deepEqual(agentOptions(view), [
     { value: 'orca-default', label: 'Orca default' },
     { value: 'codex', label: 'codex' }
@@ -1250,29 +1255,125 @@ test("when Orca's agents can't be read, Agent offers only Orca default and the s
       throw hostError('timeout', 'No answer.')
     }
   })
-  await silent.view.press(gear)
+  await silent.view.press(promptTemplates)
   assert.deepEqual(agentOptions(silent.view).map((option) => option.label), ['Orca default'])
   assert.ok(silent.view.find(agentsNote))
 })
 
-test("Orca's agents are read again each time Project settings opens and on Reload", async () => {
+test("Orca's agents are read again each time the Prompt templates view opens and on Reload, not when Project settings open", async () => {
   let answer = availableAgents('claude')
   let asked = 0
   const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': () => (asked++, answer) })
   const before = asked
   answer = availableAgents('claude', ['claude', 'gemini'])
-  await view.press(gear)
+  await view.press(promptTemplates)
   assert.equal(asked, before + 1)
   assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Gemini'])
-  await view.press(done)
+  await view.press(cancelButton)
   await view.press(gear)
+  assert.equal(asked, before + 1)
+  await view.press(manageTemplates)
   assert.equal(asked, before + 2)
+  await view.press(cancelButton)
   await view.press(done)
   answer = availableAgents(null, ['gemini'])
   await view.press({ type: 'IconButton', label: 'Reload tasks' })
   assert.equal(asked, before + 3)
-  await view.press(gear)
+  await view.press(promptTemplates)
   assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (not set)', 'Gemini'])
+})
+
+test("the template's Agent saves with the template's Save, own or global, and Orca default saves no agent choice", async () => {
+  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]) }, storedWithGlobal({ templates: [implement, withChoice(triage, { agent: 'codex' })] }, [review]))
+  await view.press(promptTemplates)
+  await view.select(templateSelect, 't-impl')
+  await view.select(agentSelect, 'gemini')
+  assert.deepEqual(storedProject(host), { providers: {}, templates: [implement, withChoice(triage, { agent: 'codex' })] })
+  await view.press(saveButton)
+  assert.deepEqual((storedProject(host) as { templates: unknown[] }).templates, [withChoice(implement, { agent: 'gemini' }), withChoice(triage, { agent: 'codex' })])
+
+  await view.press(promptTemplates)
+  await view.select(templateSelect, 't-triage')
+  assert.equal(view.valueOf(agentSelect), 'codex')
+  await view.select(agentSelect, 'orca-default')
+  await view.press(saveButton)
+  assert.deepEqual((storedProject(host) as { templates: unknown[] }).templates, [withChoice(implement, { agent: 'gemini' }), triage])
+
+  await view.press(promptTemplates)
+  await view.select(templateSelect, 't-review')
+  await view.select(agentSelect, 'claude')
+  await view.press(saveButton)
+  assert.deepEqual(storedGlobal(host), [withChoice(review, { agent: 'claude' })])
+  await view.press(promptTemplates)
+  await view.select(templateSelect, 't-review')
+  assert.equal(view.valueOf(agentSelect), 'claude')
+})
+
+test("Cancel and Discard drop the template's agent, and a change of the agent alone asks before it is discarded", async () => {
+  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]) }, twoTemplates)
+  await view.press(promptTemplates)
+  await view.select(agentSelect, 'codex')
+  await view.press(cancelButton)
+  assert.deepEqual(storedProject(host), twoTemplates.settings.projects['github:acme/web'])
+  await view.press(promptTemplates)
+  assert.equal(view.valueOf(agentSelect), 'orca-default')
+
+  await view.select(agentSelect, 'gemini')
+  await view.select(templateSelect, 't-impl')
+  assert.deepEqual(barOf(view).words, ['Discard your changes to Triage?'])
+  await view.press({ type: 'Button', text: 'Discard' })
+  await view.select(templateSelect, 't-triage')
+  assert.equal(view.valueOf(agentSelect), 'orca-default')
+  assert.deepEqual(storedProject(host), twoTemplates.settings.projects['github:acme/web'])
+})
+
+test("a template keeps its whole agent choice when saved untouched, and when made global or given back to the project", async () => {
+  const strong = { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }
+  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]) }, stored({ templates: [withChoice(implement, strong), triage], defaultTemplateId: 't-triage' }))
+  await view.press(promptTemplates)
+  await view.select(templateSelect, 't-impl')
+  assert.equal(view.valueOf(agentSelect), 'claude')
+  await view.type({ type: 'Textarea', label: 'Text' }, 'Build {{task_key}}', { replace: true })
+  await view.toggle(globalSwitch)
+  await view.press(saveButton)
+  assert.deepEqual(storedGlobal(host), [{ ...withChoice(implement, strong), text: 'Build {{task_key}}' }])
+
+  await view.press(promptTemplates)
+  await view.select(templateSelect, 't-impl')
+  await view.toggle(globalSwitch)
+  await view.press({ type: 'Button', text: 'Confirm' })
+  await view.press(saveButton)
+  assert.deepEqual((storedProject(host) as { templates: unknown[] }).templates, [triage, { ...withChoice(implement, strong), text: 'Build {{task_key}}' }])
+})
+
+test("a project stored with an agent shows it in its own templates' Agent, and the next save writes no project agent", async () => {
+  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]) }, stored({ templates: [implement, triage], defaultTemplateId: 't-triage', agent: 'codex' }))
+  assert.equal(view.valueOf(cardAgent('#42')), 'codex')
+  await view.press(promptTemplates)
+  assert.equal(view.valueOf(agentSelect), 'codex')
+  await view.select(templateSelect, 't-impl')
+  assert.equal(view.valueOf(agentSelect), 'codex')
+  await view.press(cancelButton)
+  await view.press(gear)
+  await view.select({ type: 'Select', label: 'Default template' }, 't-impl')
+  await wait(800)
+  assert.deepEqual(storedProject(host), {
+    providers: {},
+    templates: [withChoice(implement, { agent: 'codex' }), withChoice(triage, { agent: 'codex' })],
+    defaultTemplateId: 't-impl'
+  })
+})
+
+test('a project stored with the old "No agent" shows Orca default, and its next save writes no "none"', async () => {
+  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents() }, stored({ ...twoTemplates.settings.projects['github:acme/web'], agent: 'none' }))
+  await view.press(promptTemplates)
+  assert.equal(view.valueOf(agentSelect), 'orca-default')
+  assert.ok(!agentOptions(view).some((option) => option.value === 'none'))
+  await view.press(cancelButton)
+  await view.press(gear)
+  await view.select({ type: 'Select', label: 'Default template' }, 't-impl')
+  await wait(800)
+  assert.deepEqual(storedProject(host), { providers: {}, templates: [implement, triage], defaultTemplateId: 't-impl' })
 })
 
 test('a project with a template stored before several templates shows it as "Default", unchanged', async () => {
@@ -1284,14 +1385,13 @@ test('a project with a template stored before several templates shows it as "Def
   assert.equal(view.valueOf({ type: 'Textarea', label: 'Text' }), 'Fix {{task_key}}')
 })
 
-test('default template and agent changes save themselves after a pause', async () => {
+test('default template changes save themselves after a pause', async () => {
   const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]) }, twoTemplates)
   await view.press(gear)
   await view.select({ type: 'Select', label: 'Default template' }, 't-impl')
-  await view.select({ type: 'Select', label: 'Agent' }, 'codex')
   assert.equal((storedProject(host) as { defaultTemplateId: string }).defaultTemplateId, 't-triage')
   await wait(800)
-  assert.deepEqual(storedProject(host), { providers: {}, templates: [implement, triage], defaultTemplateId: 't-impl', agent: 'codex' })
+  assert.deepEqual(storedProject(host), { providers: {}, templates: [implement, triage], defaultTemplateId: 't-impl' })
 })
 
 test('a pending change is saved before a Start', async () => {
@@ -1308,10 +1408,10 @@ test('a pending change is saved before a Start', async () => {
     twoTemplates
   )
   await view.press(gear)
-  await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+  await view.select({ type: 'Select', label: 'Default template' }, 't-impl')
   await view.press(done)
   await view.press({ testId: 'start:#42' })
-  assert.deepEqual(seen, { providers: {}, templates: [implement, triage], defaultTemplateId: 't-triage', agent: 'codex' })
+  assert.deepEqual(seen, { providers: {}, templates: [implement, triage], defaultTemplateId: 't-impl' })
 })
 
 test('Start starts the task, then shows its worktree and agent, keeping the loaded tasks', async () => {
@@ -1329,7 +1429,7 @@ test('Start starts the task, then shows its worktree and agent, keeping the load
     'worktrees.load': { kind: 'ready', worktrees: { '#42': started } }
   })
   await view.press({ testId: 'start:#42' })
-  assert.deepEqual(starts, [{ projectId: 'github:acme/web', task: task('#42'), templateId: 'default', agent: 'orca-default' }])
+  assert.deepEqual(starts, [{ projectId: 'github:acme/web', task: task('#42'), templateId: 'default' }])
   assert.ok(view.find({ type: 'Link', text: 'issue-42-add-dark-mode' }))
   assert.ok(view.find({ type: 'Text', text: /claude/ }))
   assert.equal(view.find({ testId: 'start:#42' }), null)
@@ -1391,8 +1491,11 @@ const runHereButton = (key: string) => ({ testId: `run-here:${key}` })
 /** The card's agent Select of a task. */
 const cardAgent = (key: string) => ({ type: 'Select', label: `Agent for ${key}` })
 
-test("with two or more available agents, the card offers an agent Select with short labels, starting at the project's agent choice", async () => {
-  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('codex') }, stored({ agent: 'gemini' }))
+/** The web project with the initial template, `agent` its agent choice. */
+const initialWith = (agent: string) => stored({ templates: [{ id: 'default', name: 'Default', text: 'Complete {{task_key}}: {{task_url}}', agent: { agent } }] })
+
+test("with two or more available agents, the card offers an agent Select with short labels, starting at its template's agent choice", async () => {
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('codex') }, initialWith('gemini'))
   assert.deepEqual(view.find(cardAgent('#42'))?.props.options, [
     { value: 'orca-default', label: 'Default' },
     { value: 'claude', label: 'Claude' },
@@ -1418,7 +1521,7 @@ test("with fewer than two available agents, or when Orca's agents can't be read,
     }
   ]
   for (const agents of lists) {
-    const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': agents }, stored({ agent: 'codex' }))
+    const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': agents }, initialWith('codex'))
     assert.ok(view.find(startButton('#42')))
     assert.equal(view.find(cardAgent('#42')), null)
     await view.unmount()
@@ -1438,7 +1541,7 @@ test("a started card offers the agents of its task worktree's project host setup
   const { view } = await showWith({ 'tasks.load': startedInWsl, 'agents.load': twoSetups(agentList('codex', ['claude', 'codex'])) })
   assert.deepEqual(optionLabels(view, 'Agent for #42'), ['Default', 'Claude', 'Codex'])
   assert.deepEqual(optionLabels(view, 'Agent for #7'), ['Default', 'Claude', 'Codex', 'Gemini'])
-  await view.press(gear)
+  await view.press(promptTemplates)
   assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Codex', 'Gemini'])
 })
 
@@ -1456,16 +1559,16 @@ test("a started card offers no agent Select when its setup has fewer than two ag
 })
 
 test("Run here launches the agent chosen on each card among the agents of the setup it launches in", async () => {
-  const runs: { agent?: string }[] = []
+  const runs: { agent?: AgentChoice }[] = []
   const { view } = await showWith(
     { 'tasks.load': startedInWsl, 'agents.load': twoSetups(agentList('codex', ['claude', 'codex'])), 'task.runHere': (input) => (runs.push(input), { ok: true }) },
-    stored({ agent: 'claude' })
+    initialWith('claude')
   )
   await view.select(cardAgent('#42'), 'codex')
   await view.select(cardAgent('#7'), 'gemini')
   await view.press(runHereButton('#42'))
   await view.press(runHereButton('#7'))
-  assert.deepEqual(runs.map((run) => run.agent), ['codex', 'gemini'])
+  assert.deepEqual(runs.map((run) => run.agent), [{ agent: 'codex' }, { agent: 'gemini' }])
 })
 
 test('Start and Run here of a task with a long description send it cut to MAX_DESCRIPTION characters, as a prompt uses it', async () => {
@@ -1486,58 +1589,60 @@ test('Start and Run here of a task with a long description send it cut to MAX_DE
   )
 })
 
-test("a project agent that isn't available gives the card's Select an option labelled by its id, where it starts; another can be chosen", async () => {
-  const starts: { agent?: string }[] = []
+test("a template agent that isn't available gives the card's Select an option labelled by its id, where it starts; another can be chosen", async () => {
+  const starts: { agent?: AgentChoice }[] = []
   const { view } = await showWith(
     { 'tasks.load': ready([task('#42')]), 'task.start': (input) => (starts.push(input), { ok: true, underWay: true }) },
-    stored({ agent: 'opencode' })
+    initialWith('opencode')
   )
   assert.deepEqual(optionLabels(view, 'Agent for #42'), ['Default', 'Claude', 'Codex', 'Gemini', 'opencode'])
   assert.equal(view.valueOf(cardAgent('#42')), 'opencode')
   await view.select(cardAgent('#42'), 'codex')
   assert.equal(view.valueOf(cardAgent('#42')), 'codex')
   await view.press(startButton('#42'))
-  assert.equal(starts[0].agent, 'codex')
+  assert.deepEqual(starts[0].agent, { agent: 'codex' })
 })
 
-test("Start and Run here launch the agent chosen on the card, other cards the project's agent choice, and Project settings don't change", async () => {
-  const starts: { agent?: string }[] = []
-  const runs: { agent?: string }[] = []
+test("Start and Run here launch the agent chosen on the card, other cards their template's agent choice, and the template doesn't change", async () => {
+  const starts: { agent?: AgentChoice }[] = []
+  const runs: { agent?: AgentChoice }[] = []
+  const storage = initialWith('claude')
   const { view, host } = await showWith(
     {
       'tasks.load': ready([task('#42'), task('#7')]),
       'task.start': (input) => (starts.push(input), { ok: true, underWay: true }),
       'task.runHere': (input) => (runs.push(input), { ok: true })
     },
-    stored({ agent: 'claude' })
+    storage
   )
   await view.select(cardAgent('#42'), 'gemini')
   await view.press(runHereButton('#42'))
   await view.press(runHereButton('#7'))
   await view.press(startButton('#42'))
   await view.press(startButton('#7'))
-  assert.deepEqual(runs.map((run) => run.agent), ['gemini', 'claude'])
-  assert.deepEqual(starts.map((start) => start.agent), ['gemini', 'claude'])
+  // Without a choice on its card, the worker launches the template's.
+  assert.deepEqual(runs.map((run) => run.agent), [{ agent: 'gemini' }, undefined])
+  assert.deepEqual(starts.map((start) => start.agent), [{ agent: 'gemini' }, undefined])
   await wait(800)
-  assert.deepEqual(storedProject(host), { providers: {}, agent: 'claude' })
-  await view.press(gear)
+  assert.deepEqual(storedProject(host), storage.settings.projects['github:acme/web'])
+  await view.press(promptTemplates)
   assert.equal(view.valueOf(agentSelect), 'claude')
 })
 
-test("the card's agent stays after a Run here, and falls back to the project's agent choice when it stops being available or the panel opens again", async () => {
+test("the card's agent stays after a Run here, and falls back to its template's agent choice when it stops being available, it is the template's again, or the panel opens again", async () => {
   let agents = availableAgents()
-  const runs: { agent?: string }[] = []
+  const runs: { agent?: AgentChoice }[] = []
   const requests: MockRequests = {
     'tasks.load': ready([task('#42')]),
     'agents.load': () => agents,
     'task.runHere': (input) => (runs.push(input), { ok: true })
   }
-  const { view } = await showWith(requests, stored({ agent: 'claude' }))
+  const { view } = await showWith(requests, initialWith('claude'))
   await view.select(cardAgent('#42'), 'codex')
   await view.press(runHereButton('#42'))
   assert.equal(view.valueOf(cardAgent('#42')), 'codex')
   await view.press(runHereButton('#42'))
-  assert.deepEqual(runs.map((run) => run.agent), ['codex', 'codex'])
+  assert.deepEqual(runs.map((run) => run.agent), [{ agent: 'codex' }, { agent: 'codex' }])
   // A load of the list keeps it while Orca can still start it.
   await view.press({ type: 'IconButton', label: 'Reload tasks' })
   assert.equal(view.valueOf(cardAgent('#42')), 'codex')
@@ -1547,16 +1652,44 @@ test("the card's agent stays after a Run here, and falls back to the project's a
   await view.press({ type: 'IconButton', label: 'Reload tasks' })
   assert.equal(view.valueOf(cardAgent('#42')), 'claude')
   await view.press(runHereButton('#42'))
-  assert.equal(runs[2].agent, 'claude')
+  assert.equal(runs[2].agent, undefined)
+
+  // Choosing the template's agent again on the card leaves the choice to the template.
+  await view.select(cardAgent('#42'), 'gemini')
+  await view.select(cardAgent('#42'), 'claude')
+  await view.press(runHereButton('#42'))
+  assert.equal(runs[3].agent, undefined)
 
   await view.select(cardAgent('#42'), 'gemini')
   await view.unmount()
-  const again = await showWith(requests, stored({ agent: 'claude' }))
+  const again = await showWith(requests, initialWith('claude'))
   assert.equal(again.view.valueOf(cardAgent('#42')), 'claude')
 })
 
+test("a card starts at its chosen template's agent choice, and choosing another template drops the agent chosen on the card", async () => {
+  const starts: { templateId: string; agent?: AgentChoice }[] = []
+  const { view } = await showWith(
+    { 'tasks.load': ready([task('#42'), task('#7')]), 'task.start': (input) => (starts.push(input), { ok: true, underWay: true }) },
+    stored({ templates: [withChoice(implement, { agent: 'codex' }), withChoice(triage, { agent: 'gemini' })], defaultTemplateId: 't-impl' })
+  )
+  assert.equal(view.valueOf(cardAgent('#42')), 'codex')
+  await view.select(cardTemplate('#42'), 't-triage')
+  assert.equal(view.valueOf(cardAgent('#42')), 'gemini')
+  await view.select(cardAgent('#42'), 'claude')
+  assert.equal(view.valueOf(cardAgent('#42')), 'claude')
+  await view.select(cardTemplate('#42'), 't-impl')
+  assert.equal(view.valueOf(cardAgent('#42')), 'codex')
+  await view.select(cardTemplate('#42'), 't-triage')
+  assert.equal(view.valueOf(cardAgent('#42')), 'gemini')
+  // Another card keeps its own.
+  await view.select(cardAgent('#7'), 'claude')
+  await view.press(startButton('#42'))
+  await view.press(startButton('#7'))
+  assert.deepEqual(starts.map(({ templateId, agent }) => [templateId, agent]), [['t-triage', undefined], ['t-impl', { agent: 'claude' }]])
+})
+
 test('every card that offers Start offers Run here, whatever agent is chosen on it, also in a project stored with the old "No agent"', async () => {
-  const runs: { agent?: string }[] = []
+  const runs: { agent?: AgentChoice }[] = []
   const { view } = await showWith(
     { 'tasks.load': ready([task('#42'), task('#7')]), 'task.runHere': (input) => (runs.push(input), { ok: true }) },
     stored({ agent: 'none' })
@@ -1566,7 +1699,7 @@ test('every card that offers Start offers Run here, whatever agent is chosen on 
   await view.select(cardAgent('#42'), 'codex')
   assert.ok(view.find(runHereButton('#42')) && view.find(runHereButton('#7')))
   await view.press(runHereButton('#42'))
-  assert.deepEqual(runs.map((run) => run.agent), ['codex'])
+  assert.deepEqual(runs.map((run) => run.agent), [{ agent: 'codex' }])
 })
 
 /** A template of the project's own, other than the initial one. */
@@ -1607,7 +1740,7 @@ test('pressing Run here runs the task here with its template; the card keeps its
   })
   const before = storedProject(host)
   await view.press(runHereButton('#42'))
-  assert.deepEqual(runs, [{ projectId: 'github:acme/web', task: task('#42'), templateId: 'default', agent: 'orca-default', taskWorktreeId: null }])
+  assert.deepEqual(runs, [{ projectId: 'github:acme/web', task: task('#42'), templateId: 'default', taskWorktreeId: null }])
   assert.deepEqual(starts, [])
   assert.deepEqual(looksOf(view, '#42'), bothOutline)
   assert.deepEqual(storedProject(host), before)
@@ -1625,7 +1758,7 @@ test("pressing Start starts the task with the card's template; nothing is stored
     stored({ templates: [ship], defaultTemplateId: 't-ship' })
   )
   await view.press(startButton('#42'))
-  assert.deepEqual(starts, [{ projectId: 'github:acme/web', task: task('#42'), templateId: 't-ship', agent: 'orca-default' }])
+  assert.deepEqual(starts, [{ projectId: 'github:acme/web', task: task('#42'), templateId: 't-ship' }])
   assert.deepEqual(runs, [])
   assert.deepEqual((storedProject(host) as { templates: unknown[] }).templates, [ship])
 })
@@ -1767,8 +1900,8 @@ test("Run here on a started task's card asks for a run in the task worktree it s
   await view.press(runHereButton('#42'))
   await view.press(runHereButton('#7'))
   assert.deepEqual(runs, [
-    { projectId: 'github:acme/web', task: task('#42'), templateId: 't-impl', agent: 'codex', taskWorktreeId: 'r1::/src/web-42' },
-    { projectId: 'github:acme/web', task: task('#7'), templateId: 't-triage', agent: 'orca-default', taskWorktreeId: null }
+    { projectId: 'github:acme/web', task: task('#42'), templateId: 't-impl', agent: { agent: 'codex' }, taskWorktreeId: 'r1::/src/web-42' },
+    { projectId: 'github:acme/web', task: task('#7'), templateId: 't-triage', taskWorktreeId: null }
   ])
 })
 
@@ -2109,8 +2242,8 @@ test('Cancel and Save are on the right of the title row, the Template Select is 
     [form]
   )
   assert.deepEqual(
-    nodesIn(form, (node) => ['Input', 'Switch', 'Textarea', 'Collapsible', 'Callout'].includes(node.type)).map((node) => node.props?.label ?? node.props?.title),
-    ['Name', 'Global', 'Default template', 'Text', 'Variables', 'Run a skill']
+    nodesIn(form, (node) => ['Input', 'Switch', 'Textarea', 'Collapsible', 'Select', 'Callout'].includes(node.type)).map((node) => node.props?.label ?? node.props?.title),
+    ['Name', 'Global', 'Default template', 'Text', 'Variables', 'Agent', 'Run a skill']
   )
   assert.equal(nodesIn(form, (node) => node.type === 'Button').length, 0)
   // The bar stays in place under the form, however far the form scrolls.
@@ -2300,7 +2433,7 @@ test('"Manage templates" opens the template chosen as default, and Save stores i
 })
 
 test('saving a template of a project that stored none stores it, without the earlier field', async () => {
-  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]) }, stored({ template: 'Fix {{task_key}}', agent: 'codex' }))
+  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]) }, stored({ template: 'Fix {{task_key}}', jiraProjectKey: 'WEB' }))
   await view.press(gear)
   await view.press(manageTemplates)
   await view.type({ type: 'Input', label: 'Name' }, 'Implement', { replace: true })
@@ -2309,7 +2442,7 @@ test('saving a template of a project that stored none stores it, without the ear
     providers: {},
     templates: [{ id: 'default', name: 'Implement', text: 'Fix {{task_key}}' }],
     defaultTemplateId: 'default',
-    agent: 'codex'
+    jiraProjectKey: 'WEB'
   })
 })
 
@@ -2489,7 +2622,7 @@ test('a template made global in one project is listed, marked Global, in another
   assert.deepEqual(optionLabels(view, 'Template for #9'), ['Triage', 'Implement (Global)'])
   await view.select(cardTemplate('#9'), 't-impl')
   await view.press({ testId: 'start:#9' })
-  assert.deepEqual(starts, [{ projectId: api.id, task: task('#9'), templateId: 't-impl', agent: 'orca-default' }])
+  assert.deepEqual(starts, [{ projectId: api.id, task: task('#9'), templateId: 't-impl' }])
 
   await view.press(gear)
   await view.select({ type: 'Select', label: 'Default template' }, 't-impl')
@@ -2818,15 +2951,15 @@ test('a pending Project settings change survives a failed template write, and th
   })
   const view = await mount(panel, { host })
   await view.press(gear)
-  await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+  await changeASetting(view)
   await view.press(manageTemplates)
   await view.press(newTemplate)
   await view.type({ type: 'Input', label: 'Name' }, 'Review')
   await view.press(saveButton)
   assert.ok(view.find({ type: 'Text', text: /Couldn't save the template/ }))
   await view.press(saveButton)
-  const project = (data as { projects: Record<string, { agent?: string; templates: { name: string }[] }> }).projects['github:acme/web']
-  assert.equal(project.agent, 'codex')
+  const project = (data as { projects: Record<string, { branchTemplate?: string; templates: { name: string }[] }> }).projects['github:acme/web']
+  assert.equal(project.branchTemplate, CHANGED_BRANCH_TEMPLATE)
   assert.deepEqual(project.templates.map((template) => template.name), ['Implement', 'Triage', 'Review'])
 })
 
@@ -2850,9 +2983,15 @@ function settingsHost(requests: MockRequests, write: () => void | Promise<void>)
       }
     }
   })
-  const project = () => (data as { projects: Record<string, { agent?: string; defaultTemplateId?: string }> }).projects['github:acme/web']
+  const project = () => (data as { projects: Record<string, { branchTemplate?: string; defaultTemplateId?: string }> }).projects['github:acme/web']
   return { host, project }
 }
+
+/** The branch template `changeASetting` types. */
+const CHANGED_BRANCH_TEMPLATE = 'feature/{{task_key}}'
+
+/** One change in Project settings, open, that saves itself after a pause: the branch template. */
+const changeASetting = (view: TestPanel) => view.type({ type: 'Input', label: 'Branch template' }, CHANGED_BRANCH_TEMPLATE)
 
 /** A host with the two templates stored, whose settings writes wait until `write` is released. Its
  *  log says when each write starts and ends, and when the worker is asked for the list. */
@@ -2881,7 +3020,7 @@ test('a Reload while the timed save of a change is still writing asks for the li
     const { host, log, project } = heldWritesHost(write)
     const view = await mount(panel, { host })
     await view.press(gear)
-    await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+    await changeASetting(view)
     await view.press({ type: 'Button', text: 'Done' })
     log.length = 0
     const saving = fire(view)
@@ -2893,7 +3032,7 @@ test('a Reload while the timed save of a change is still writing asks for the li
     await Promise.all([saving, reloading])
     assert.deepEqual(whileWriting, ['write starts'])
     assert.deepEqual(log, ['write starts', 'write ends', 'tasks.load'])
-    assert.equal(project().agent, 'codex')
+    assert.equal(project().branchTemplate, CHANGED_BRANCH_TEMPLATE)
   })
 })
 
@@ -2903,7 +3042,7 @@ test('a second change saved while the first is still writing keeps both in stora
     const { host, log, project } = heldWritesHost(write)
     const view = await mount(panel, { host })
     await view.press(gear)
-    await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+    await changeASetting(view)
     const first = fire(view)
     await until(() => log.includes('write starts'), 'started the first save')
     const selecting = view.select({ type: 'Select', label: 'Default template' }, 't-impl')
@@ -2912,7 +3051,7 @@ test('a second change saved while the first is still writing keeps both in stora
     for (let turns = 0; turns < 10; turns++) await turn()
     write.release()
     await Promise.all([first, selecting, second])
-    assert.equal(project().agent, 'codex')
+    assert.equal(project().branchTemplate, CHANGED_BRANCH_TEMPLATE)
     assert.equal(project().defaultTemplateId, 't-impl')
   })
 })
@@ -2942,7 +3081,7 @@ test('a failed timed save of Project settings shows a danger notice, and rejects
     const { host } = failingWritesHost(() => true)
     const view = await mount(panel, { host })
     await view.press(gear)
-    await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+    await changeASetting(view)
     assert.equal(saveFailedNotice(view), null)
     await fire(view)
     assert.equal(saveFailedNotice(view)?.props.icon, 'error')
@@ -2956,14 +3095,14 @@ test('after a failed timed save, the next one stores the failed change and the l
     const { host, project } = failingWritesHost(() => failing)
     const view = await mount(panel, { host })
     await view.press(gear)
-    await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+    await changeASetting(view)
     await fire(view)
     assert.ok(saveFailedNotice(view))
     failing = false
     await view.select({ type: 'Select', label: 'Default template' }, 't-impl')
     assert.ok(saveFailedNotice(view))
     await fire(view)
-    assert.equal(project().agent, 'codex')
+    assert.equal(project().branchTemplate, CHANGED_BRANCH_TEMPLATE)
     assert.equal(project().defaultTemplateId, 't-impl')
     assert.equal(saveFailedNotice(view), null)
   })
@@ -2974,7 +3113,7 @@ test('the notice of a failed timed save shows in Project settings, then in the l
     const { host } = failingWritesHost(() => true)
     const view = await mount(panel, { host })
     await view.press(gear)
-    await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+    await changeASetting(view)
     await fire(view)
     assert.ok(view.find({ type: 'Heading', text: 'Project settings' }))
     assert.ok(saveFailedNotice(view))
@@ -2991,12 +3130,12 @@ test('the save before a Reload ends the notice of a failed timed save once it su
     const { host, project } = failingWritesHost(() => failing)
     const view = await mount(panel, { host })
     await view.press(gear)
-    await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+    await changeASetting(view)
     await fire(view)
     await view.press(done)
     failing = false
     await view.press({ type: 'IconButton', label: 'Reload tasks' })
-    assert.equal(project().agent, 'codex')
+    assert.equal(project().branchTemplate, CHANGED_BRANCH_TEMPLATE)
     assert.equal(saveFailedNotice(view), null)
   })
 })
@@ -3006,7 +3145,7 @@ test('closing the panel right after a change whose save fails throws nothing, an
     const { host } = failingWritesHost(() => true)
     const view = await mount(panel, { host })
     await view.press(gear)
-    await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+    await changeASetting(view)
     assert.equal(pending(), 1)
     await view.unmount()
     // The save runs on after `unmount()` ends.
@@ -3026,7 +3165,7 @@ test("a load whose save of Project settings fails says so, not that Kickoff's wo
     const { host } = failingWritesHost(() => failing)
     const view = await mount(panel, { host })
     await view.press(gear)
-    await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+    await changeASetting(view)
     await view.press(done)
     failing = true
     await view.press({ type: 'IconButton', label: 'Reload tasks' })
@@ -3050,7 +3189,7 @@ test('a Start whose save of Project settings fails asks the worker nothing and s
     )
     const view = await mount(panel, { host })
     await view.press(gear)
-    await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+    await changeASetting(view)
     await view.press(done)
     await view.press({ testId: 'start:#42' })
     assert.equal(starts, 0)
@@ -4885,13 +5024,13 @@ test("changing the tracker lists the new tracker's tasks, and Done shows them wi
   assert.equal(view.find({ type: 'Link', text: 'WEB-1' }), null)
 })
 
-test('Done after changing only the agent or the default template, or nothing, loads nothing', async () => {
+test('Done after changing only the branch template or the default template, or nothing, loads nothing', async () => {
   let loads = 0
   const { view } = await showWith({ 'tasks.load': () => (loads++, ready([task('#42')])) }, twoTemplates)
   await view.press(gear)
   await view.press(done)
   await view.press(gear)
-  await view.select({ type: 'Select', label: 'Agent' }, 'codex')
+  await changeASetting(view)
   await view.press(done)
   await view.press(gear)
   await view.select({ type: 'Select', label: 'Default template' }, 't-impl')
