@@ -2055,7 +2055,7 @@ test('the hint follows the text, and the closed Variables list gives each variab
       [['Code {{repo}}'], "{{repo}} The project's repository (owner/name) when Orca knows it, else the project's name."],
       [
         ['Code {{branch}}'],
-        "{{branch}} The new worktree's git branch from the branch template the project uses, its own or the global one, such as feature/WEB-12__add-dark-mode. Without a branch template, the worktree's name, such as web-12-add-dark-mode. It doesn't include a -2 Orca may add. In a Run here, the current branch of the worktree selected in Orca, or nothing when it has none."
+        "{{branch}} The new worktree's git branch from the branch template the project uses, its own or the global one, such as feature/WEB-12__add-dark-mode. Without a branch template, the worktree's name, such as web-12-add-dark-mode. It doesn't include a -2 Orca may add. In a Run here, the current branch of the worktree it launches in, the task worktree or the one selected in Orca, or nothing when it has none."
       ],
       [['Code {{jira_project}}'], "{{jira_project}} The project's Jira project key, such as WEB, set in Project settings. Empty when it has none."],
       [['Code {{linear_team}}'], "{{linear_team}} The project's Linear team key, such as ENG, set in Project settings. Empty when it has none."]

@@ -31,8 +31,8 @@ export function runHereDestination({ projectId, task, taskWorktreeId, projects, 
   const started = findTaskWorktrees(task.tracker, projectId, worktrees, statuses)[task.key]
   if (taskWorktreeId !== null) {
     if (started?.worktreeId === taskWorktreeId) return { ok: true, destination: { project, worktreeId: taskWorktreeId, branch: branchOf(taskWorktreeId) } }
-    const shown = worktrees.find((candidate) => candidate.id === taskWorktreeId)?.name ?? ''
-    const message = shown !== '' ? `${shown} is no longer ${task.key}'s task worktree.` : `${task.key}'s task worktree is gone.`
+    const shownName = worktrees.find((candidate) => candidate.id === taskWorktreeId)?.name ?? ''
+    const message = shownName !== '' ? `${shownName} is no longer ${task.key}'s task worktree.` : `${task.key}'s task worktree is gone.`
     return { ok: false, message: `${message} Reload the tasks.` }
   }
   const active = statuses.find((row) => row.isActive)
