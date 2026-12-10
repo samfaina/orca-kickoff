@@ -652,6 +652,22 @@ export type SetupAgentsResult =
   | { kind: 'ready'; selected: string; setups: Record<string, AgentsResult> }
   | { kind: 'error'; message: string }
 
+/** An effort a model can be given with `--effort`, as `orca agent models` lists it: the value and
+ *  Orca's label. */
+export type ModelEffort = { value: string; label: string }
+
+/** A model an agent can be given with `--model`, as `orca agent models` lists it: the id `--model`
+ *  takes, Orca's label (its id when it has none), and its efforts in Orca's order, none when Orca
+ *  doesn't know them. */
+export type AgentModel = { id: string; label: string; efforts: ModelEffort[] }
+
+/** The models of an agent in a project host setup, in Orca's order; `none` when the agent takes no
+ *  model at launch or Orca is too old to list them; or why they couldn't be read. */
+export type ModelsResult =
+  | { kind: 'ready'; models: AgentModel[] }
+  | { kind: 'none' }
+  | { kind: 'error'; message: string }
+
 export type ActionResult = { ok: true } | { ok: false; message: string }
 
 /** What a Start or a Run here of a task is asked with: the template chosen for it, and `agent`, the
@@ -689,6 +705,9 @@ declare module 'orca' {
      *  for the cards, and in the selected worktree's, for the Prompt templates view's Agent: read again on each
      *  request, once per setup. An error with no worktree selected. */
     'agents.load': { input: {}; output: SetupAgentsResult }
+    /** The models of the agent `agent` in the project host setup `setup` (a key of `agents.load`),
+     *  read on a worktree of that setup each time they are asked for. */
+    'models.load': { input: { agent: string; setup: string }; output: ModelsResult }
     'task.start': { input: LaunchRequest; output: StartResult }
     /** A Run here: a new agent in the task's task worktree, or, for a task that has not been
      *  started, in the worktree selected in Orca, with the template's prompt for the task, and no

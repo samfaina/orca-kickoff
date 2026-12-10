@@ -1,10 +1,10 @@
-// The agent a Start or a Run here launches: the one chosen on the task's card, else the prompt
-// template's agent choice (ADR-0005), checked against the agents Orca can start, which `orca agent
-// installed` lists (ADR-0004). Pure: the worker runs the command.
-import { unreadableOutput } from './cli'
+// The agents Orca can start where a task launches (`orca agent installed`, ADR-0004) and the models
+// of an agent there (`orca agent models`): the commands' arguments and the parsing of their answers.
+// Pure: the worker runs the commands, and `src/agent-choice.ts` resolves a launch against them.
+import { CliError, unreadableOutput } from './cli'
 import { isRecord } from './json'
 import { orcaResult } from './orca'
-import { ORCA_DEFAULT, orcaDefaultAgent, type AgentChoice, type AgentsResult } from './protocol'
+import type { AgentsResult, ModelsResult } from './protocol'
 
 /** `orca agent installed`: the agents Orca can start in the project host setup of the worktree
  *  `worktreeId`, the same for each worktree of that setup. Always an `id:` selector: `active` resolves from the caller's own folder, not from the worktree
@@ -33,32 +33,50 @@ export function parseAvailableAgents(stdout: string): AgentsResult {
   }
 }
 
-/** The agent to launch, or why there is none to launch. */
-export type AgentResolution = { ok: true; agent: string } | { ok: false; message: string }
+/** `orca agent models`: the models of the agent `agent` in the project host setup of the worktree
+ *  `worktreeId`. Always an `id:` selector, as for `orca agent installed`. */
+export function agentModelsArgs(agent: string, worktreeId: string): string[] {
+  return ['agent', 'models', '--agent', agent, '--worktree', `id:${worktreeId}`, '--json']
+}
 
-/** The agent chosen for a task, on its card or in its prompt template, as an agent id, given the
- *  available agents or why they couldn't be read: always an agent, or a failure that says to choose
- *  one. Only the choice's agent counts here. "Orca default", also when there is no choice, is the
- *  agent marked default, and fails when none is or the list can't be read: Kickoff doesn't guess
- *  Orca's fallback. A named agent the list doesn't have fails before Orca is asked; with no list it
- *  goes to Orca as it is, which refuses an unknown id itself. The messages name both places an
- *  agent is chosen, except when the list can't be read or is empty: the card then offers no agent
- *  `Select`, and an empty list fails whatever the choice, saying Orca can start no agent where the
- *  task launches. */
-export function resolveAgent(choice: AgentChoice | undefined, available: AgentsResult): AgentResolution {
-  if (available.kind === 'ready' && available.agents.length === 0) {
-    return { ok: false, message: "Orca can't start any agent where this task launches: install one there, or turn one on in Orca's Settings → Agents." }
-  }
-  const agent = choice?.agent ?? ORCA_DEFAULT
-  if (agent === ORCA_DEFAULT) {
-    if (available.kind === 'error') {
-      return { ok: false, message: `Couldn't read Orca's default agent: choose an agent in the prompt template. ${available.message}` }
+/** The models from `orca agent models --json`, in Orca's order, or what an error answer or output
+ *  of another shape gives (`modelsFailure`). A model without an id is dropped, and one without a
+ *  label is named by its id. Its efforts are Orca's, except OpenCode's literal `default`, which is
+ *  what no effort does already; a model whose efforts Orca doesn't know (`effortsKnown: false`) has
+ *  none. */
+export function parseAgentModels(stdout: string): ModelsResult {
+  try {
+    const result = orcaResult(stdout)
+    if (!isRecord(result) || !Array.isArray(result.models)) throw unreadableOutput('orca')
+    return {
+      kind: 'ready',
+      models: result.models.flatMap((model) => {
+        if (!isRecord(model) || !nonEmpty(model.id)) return []
+        const label = nonEmpty(model.label) ? model.label : model.id
+        const listed = model.effortsKnown !== false && Array.isArray(model.efforts) ? model.efforts : []
+        const efforts = listed.flatMap((effort) => {
+          if (!isRecord(effort) || !nonEmpty(effort.value) || effort.value === 'default') return []
+          return [{ value: effort.value, label: nonEmpty(effort.label) ? effort.label : effort.value }]
+        })
+        return [{ id: model.id, label, efforts }]
+      })
     }
-    const orcaDefault = orcaDefaultAgent(available.agents)
-    return orcaDefault ? { ok: true, agent: orcaDefault.id } : { ok: false, message: "Orca has no default agent: choose one on the task's card or in the prompt template." }
+  } catch (error) {
+    return error instanceof CliError ? modelsFailure(error.code, error.message) : { kind: 'error', message: String(error) }
   }
-  if (available.kind === 'ready' && !available.agents.some((listed) => listed.id === agent)) {
-    return { ok: false, message: `${agent} isn't available in Orca: choose another agent on the task's card or in the prompt template.` }
-  }
-  return { ok: true, agent }
+}
+
+/** What a failed `orca agent models` means, from Orca's `error.code` (null without one) and the
+ *  message Kickoff shows for it: `none` when the agent takes no model at launch
+ *  (`capability_unsupported`) or Orca has no such command (1.4.287 and older, which answer
+ *  `invalid_argument` with "Unknown command: agent models", docs/reference.md), else an error
+ *  with that message. */
+export function modelsFailure(code: string | null, message: string): ModelsResult {
+  if (code === 'capability_unsupported') return { kind: 'none' }
+  if (code === 'invalid_argument' && message.includes('Unknown command: agent models')) return { kind: 'none' }
+  return { kind: 'error', message }
+}
+
+function nonEmpty(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
 }

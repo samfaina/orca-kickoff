@@ -1,6 +1,6 @@
 import { afterEach, assert, hostError, mockHost, mount as mountUntracked, test, type MockHost, type MockRequests, type TestPanel, type TestQuery, type TreeSnapshot } from 'orca/testing'
 import type { JsonValue } from 'orca'
-import type { AgentChoice, AgentsResult, SetupAgentsResult, Task, TaskList, TaskWorktree } from './protocol'
+import type { AgentChoice, AgentsResult, ModelsResult, SetupAgentsResult, Task, TaskList, TaskWorktree } from './protocol'
 import * as panel from './panel'
 import { SAVE_DELAY_MS } from './settings-save'
 import { MAX_DESCRIPTION } from './template'
@@ -1346,6 +1346,201 @@ test("a template keeps its whole agent choice when saved untouched, and when mad
   assert.deepEqual((storedProject(host) as { templates: unknown[] }).templates, [triage, { ...withChoice(implement, strong), text: 'Build {{task_key}}' }])
 })
 
+const modelSelect = { type: 'Select', label: 'Model' }
+const effortSelect = { type: 'Select', label: 'Effort' }
+const launchArguments = { type: 'CodeView', label: 'Launch arguments' }
+
+const LOW = { value: 'low', label: 'Low' }
+const HIGH = { value: 'high', label: 'High' }
+const MAX = { value: 'max', label: 'Max' }
+
+/** Invented Claude models: Opus with Low, High and Max, Sonnet with Low and High, and Haiku whose
+ *  efforts Orca doesn't know. */
+const claudeModels: ModelsResult = {
+  kind: 'ready',
+  models: [
+    { id: 'claude-opus-5-5', label: 'Opus 5.5', efforts: [LOW, HIGH, MAX] },
+    { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', efforts: [LOW, HIGH] },
+    { id: 'claude-haiku-5-5', label: 'Haiku 5.5', efforts: [] }
+  ]
+}
+
+/** `models.load` answering `claudeModels` for Claude, `codexModels` for Codex, and none for any
+ *  other agent, recording each request. */
+function modelsByAgent(asked: { agent: string; setup: string }[] = [], codexModels: ModelsResult = { kind: 'ready', models: [{ id: 'gpt-6', label: 'GPT-6', efforts: [HIGH] }] }) {
+  return (input: { agent: string; setup: string }): ModelsResult => {
+    asked.push(input)
+    if (input.agent === 'claude') return claudeModels
+    return input.agent === 'codex' ? codexModels : { kind: 'none' }
+  }
+}
+
+const labelsOf = (view: TestPanel, select: { type: string; label: string }) =>
+  ((view.find(select)?.props.options as { label: string }[] | undefined) ?? []).map((option) => option.label)
+
+test("a template's Model offers Default and the agent's models by label, and its Effort Default and the model's efforts, with the launch's arguments under them", async () => {
+  const sonnetLow = withChoice(implement, { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'low' })
+  const asked: { agent: string; setup: string }[] = []
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent(asked) }, stored({ templates: [sonnetLow] }))
+  await view.press(promptTemplates)
+  assert.deepEqual(asked, [{ agent: 'claude', setup: SETUP }])
+  assert.equal(view.valueOf(modelSelect), 'claude-sonnet-5-5')
+  assert.deepEqual(labelsOf(view, modelSelect), ['Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5'])
+  assert.equal(view.valueOf(effortSelect), 'low')
+  assert.deepEqual(labelsOf(view, effortSelect), ['Default', 'Low', 'High'])
+  const code = view.find(launchArguments)
+  assertProps(code!, { language: 'shell', wrap: true, code: '--agent claude --model claude-sonnet-5-5 --effort low' })
+  const labels = nodesIn(view.tree(), (node) => ['Select', 'CodeView'].includes(node.type)).map((node) => node.props?.label)
+  assert.deepEqual(labels.slice(labels.indexOf('Agent')), ['Agent', 'Model', 'Effort', 'Launch arguments'])
+})
+
+test("with Orca's default agent, Model offers only Default, and with Default as the model, Effort offers only Default", async () => {
+  const asked: { agent: string; setup: string }[] = []
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent(asked) }, twoTemplates)
+  await view.press(promptTemplates)
+  assert.deepEqual(labelsOf(view, modelSelect), ['Default'])
+  assert.deepEqual(labelsOf(view, effortSelect), ['Default'])
+  assert.equal(view.find(launchArguments)?.props.code, '--agent claude')
+  // Orca's default agent offers no model, so nothing is read for it.
+  assert.deepEqual(asked, [])
+  await view.select(agentSelect, 'claude')
+  assert.equal(view.valueOf(modelSelect), 'default')
+  assert.deepEqual(labelsOf(view, effortSelect), ['Default'])
+  assert.equal(view.find(launchArguments)?.props.code, '--agent claude')
+})
+
+test('another agent sets the model and the effort back to Default, and a model without the chosen effort sets the effort back, one with it keeps it', async () => {
+  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent() }, twoTemplates)
+  await view.press(promptTemplates)
+  await view.select(agentSelect, 'claude')
+  await view.select(modelSelect, 'claude-opus-5-5')
+  await view.select(effortSelect, 'max')
+  assert.equal(view.find(launchArguments)?.props.code, '--agent claude --model claude-opus-5-5 --effort max')
+  // Sonnet has no Max.
+  await view.select(modelSelect, 'claude-sonnet-5-5')
+  assert.equal(view.valueOf(effortSelect), 'default')
+  await view.select(effortSelect, 'high')
+  // Opus has High too.
+  await view.select(modelSelect, 'claude-opus-5-5')
+  assert.equal(view.valueOf(effortSelect), 'high')
+  await view.select(modelSelect, 'default')
+  assert.equal(view.valueOf(effortSelect), 'default')
+  assert.deepEqual(labelsOf(view, effortSelect), ['Default'])
+  await view.select(modelSelect, 'claude-opus-5-5')
+  await view.select(effortSelect, 'low')
+  await view.select(agentSelect, 'codex')
+  assert.equal(view.valueOf(modelSelect), 'default')
+  assert.equal(view.valueOf(effortSelect), 'default')
+  assert.deepEqual(labelsOf(view, modelSelect), ['Default', 'GPT-6'])
+  await view.select(modelSelect, 'gpt-6')
+  await view.select(effortSelect, 'high')
+  await view.press(saveButton)
+  assert.deepEqual((storedProject(host) as { templates: unknown[] }).templates, [implement, withChoice(triage, { agent: 'codex', model: 'gpt-6', effort: 'high' })])
+})
+
+test("a model whose efforts Orca doesn't know offers only Default as its effort", async () => {
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent() }, twoTemplates)
+  await view.press(promptTemplates)
+  await view.select(agentSelect, 'claude')
+  await view.select(modelSelect, 'claude-haiku-5-5')
+  assert.deepEqual(labelsOf(view, effortSelect), ['Default'])
+  assert.equal(view.find(launchArguments)?.props.code, '--agent claude --model claude-haiku-5-5')
+})
+
+test('Model and Effort are hidden for an agent that takes no model, or has no models listed', async () => {
+  const { view } = await showWith(
+    { 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent([], { kind: 'ready', models: [] }) },
+    stored({ templates: [withChoice(implement, { agent: 'gemini' }), withChoice(triage, { agent: 'codex' })], defaultTemplateId: 't-impl' })
+  )
+  await view.press(promptTemplates)
+  assert.equal(view.find(modelSelect), null)
+  assert.equal(view.find(effortSelect), null)
+  assert.equal(view.find(launchArguments)?.props.code, '--agent gemini')
+  await view.select(templateSelect, 't-triage')
+  assert.equal(view.find(modelSelect), null)
+  assert.equal(view.find(effortSelect), null)
+  await view.select(agentSelect, 'claude')
+  assert.ok(view.find(modelSelect))
+})
+
+test('while the models load, Model and Effort are disabled at Default, and no launch arguments show', async () => {
+  const sonnetLow = withChoice(implement, { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'low' })
+  const answer = held()
+  const { view } = await showWith(
+    {
+      'tasks.load': ready([task('#42')]),
+      'models.load': async () => {
+        await answer.released
+        return claudeModels
+      }
+    },
+    stored({ templates: [sonnetLow] })
+  )
+  const opening = view.press(promptTemplates)
+  await drawn(view, modelSelect)
+  assertProps(view.find(modelSelect)!, { value: 'default', disabled: true })
+  assertProps(view.find(effortSelect)!, { value: 'default', disabled: true })
+  assert.equal(view.find(launchArguments), null)
+  answer.release()
+  await opening
+  assert.equal(view.valueOf(modelSelect), 'claude-sonnet-5-5')
+  assert.equal(view.find(modelSelect)?.props.disabled, false)
+  assert.equal(view.valueOf(effortSelect), 'low')
+})
+
+test("a stored model or effort the list lacks shows as not available and fails the launch, and by its id when the models can't be read", async () => {
+  const gone = withChoice(implement, { agent: 'claude', model: 'claude-opus-4-1', effort: 'high' })
+  const noMax = withChoice(triage, { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'max' })
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent() }, stored({ templates: [gone, noMax], defaultTemplateId: 't-impl' }))
+  await view.press(promptTemplates)
+  assert.equal(view.valueOf(modelSelect), 'claude-opus-4-1')
+  assert.deepEqual(labelsOf(view, modelSelect), ['Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'claude-opus-4-1 (not available)'])
+  assert.deepEqual(labelsOf(view, effortSelect), ['Default', 'high (not available)'])
+  assert.equal(view.find(launchArguments), null)
+  const failure = view.find({ type: 'Text', text: "claude-opus-4-1 isn't available for claude: choose another model on the task's card or in the prompt template." })
+  assertProps(failure!, { tone: 'danger' })
+  await view.select(templateSelect, 't-triage')
+  assert.deepEqual(labelsOf(view, effortSelect), ['Default', 'Low', 'High', 'max (not available)'])
+  assert.ok(view.find({ type: 'Text', text: "max isn't available for claude-sonnet-5-5: choose another effort on the task's card or in the prompt template." }))
+  await view.unmount()
+
+  const failed = await showWith(
+    { 'tasks.load': ready([task('#42')]), 'models.load': { kind: 'error', message: 'orca failed: Orca is not running.' } },
+    stored({ templates: [gone] })
+  )
+  await failed.view.press(promptTemplates)
+  assert.deepEqual(labelsOf(failed.view, modelSelect), ['Default', 'claude-opus-4-1'])
+  assert.deepEqual(labelsOf(failed.view, effortSelect), ['Default', 'high'])
+  assert.equal(failed.view.find(launchArguments)?.props.code, '--agent claude --model claude-opus-4-1 --effort high')
+})
+
+test("the launch's failure shows in place of its arguments when Orca has no default agent", async () => {
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents(null) }, twoTemplates)
+  await view.press(promptTemplates)
+  assert.equal(view.find(launchArguments), null)
+  assertProps(view.find({ type: 'Text', text: "Orca has no default agent: choose one on the task's card or in the prompt template." })!, { tone: 'danger' })
+})
+
+test("the models of the template's agent are read each time the view opens and the agents are read again, and once for each agent chosen meanwhile", async () => {
+  const asked: { agent: string; setup: string }[] = []
+  const { view } = await showWith(
+    { 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent(asked) },
+    stored({ templates: [withChoice(implement, { agent: 'claude' }), triage], defaultTemplateId: 't-impl' })
+  )
+  await view.press(promptTemplates)
+  assert.deepEqual(asked.map((input) => input.agent), ['claude'])
+  await view.select(agentSelect, 'codex')
+  await view.select(agentSelect, 'claude')
+  await view.select(agentSelect, 'codex')
+  await view.select(templateSelect, 't-triage')
+  await view.press({ type: 'Button', text: 'Discard' })
+  assert.deepEqual(asked.map((input) => input.agent), ['claude', 'codex'])
+  await view.press(cancelButton)
+  await view.press(promptTemplates)
+  assert.deepEqual(asked.map((input) => input.agent), ['claude', 'codex', 'claude'])
+  assert.ok(asked.every((input) => input.setup === SETUP))
+})
+
 test("a project stored with an agent shows it in its own templates' Agent, and the next save writes no project agent", async () => {
   const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]) }, stored({ templates: [implement, triage], defaultTemplateId: 't-triage', agent: 'codex' }))
   assert.equal(view.valueOf(cardAgent('#42')), 'codex')
@@ -2257,8 +2452,8 @@ test('Cancel and Save are on the right of the title row, the Template Select is 
     [form]
   )
   assert.deepEqual(
-    nodesIn(form, (node) => ['Input', 'Switch', 'Textarea', 'Collapsible', 'Select', 'Callout'].includes(node.type)).map((node) => node.props?.label ?? node.props?.title),
-    ['Name', 'Global', 'Default template', 'Text', 'Variables', 'Agent', 'Run a skill']
+    nodesIn(form, (node) => ['Input', 'Switch', 'Textarea', 'Collapsible', 'Select', 'CodeView', 'Callout'].includes(node.type)).map((node) => node.props?.label ?? node.props?.title),
+    ['Name', 'Global', 'Default template', 'Text', 'Variables', 'Agent', 'Model', 'Effort', 'Launch arguments', 'Run a skill']
   )
   assert.equal(nodesIn(form, (node) => node.type === 'Button').length, 0)
   // The bar stays in place under the form, however far the form scrolls.

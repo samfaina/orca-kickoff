@@ -1,5 +1,6 @@
 // Reading the Orca CLI's answers: projects, worktrees and which worktree is active. Pure functions
 // over the `--json` stdout; the worker runs the commands.
+import { agentFlags, type AgentLaunchFlags } from './agent-choice'
 import { CliError, cleanMessage, jsonErrorCode, jsonErrorMessage, unreadableOutput } from './cli'
 import { isRecord, parseJson } from './json'
 import { githubIssueNumber, taskKeyFromWorktreeName } from './naming'
@@ -200,6 +201,10 @@ export type WorktreeCreate = {
   task: Pick<Task, 'tracker' | 'key' | 'url'>
   /** Every Start launches an agent, with the prompt. */
   agent: string
+  /** The model to give the agent; undefined: Orca's settings decide. */
+  model?: string
+  /** The effort to give the model, only with a model; undefined: none. */
+  effort?: string
   prompt: string
 }
 
@@ -207,9 +212,9 @@ export type WorktreeCreate = {
  *  the project, linked with `--issue <n>` on GitHub or `--reference <url>`
  *  on Jira and Linear (the full URL, so Orca needs no Jira connection to resolve it, and a bare
  *  Linear identifier would read as a Jira key), with `--branch` when the
- *  branch template of the branch settings the project uses gives one, and always the agent and
- *  its prompt. */
-export function worktreeCreateArgs({ projectId, setupId, name, branch, task, agent, prompt }: WorktreeCreate): string[] {
+ *  branch template of the branch settings the project uses gives one, and always the agent, with
+ *  its model and effort when given (`agentFlags`), and its prompt. */
+export function worktreeCreateArgs({ projectId, setupId, name, branch, task, agent, model, effort, prompt }: WorktreeCreate): string[] {
   // With --project-host-setup, Orca ignores --project (docs/reference.md), so only one is passed.
   const where = setupId !== null ? ['--project-host-setup', setupId] : ['--project', projectId]
   const args = ['worktree', 'create', ...where, '--name', name]
@@ -217,16 +222,17 @@ export function worktreeCreateArgs({ projectId, setupId, name, branch, task, age
   args.push('--no-parent', '--json')
   if (task.tracker === 'github') args.push('--issue', githubIssueNumber(task.key))
   else args.push('--reference', task.url)
-  args.push('--agent', agent, '--prompt', prompt)
+  args.push(...agentFlags({ agent, model, effort }), '--prompt', prompt)
   return args
 }
 
-export type AgentLaunch = { worktreeId: string; agent: string; prompt: string }
+export type AgentLaunch = AgentLaunchFlags & { worktreeId: string; prompt: string }
 
-/** `orca agent launch` of a new agent in an existing worktree, by its `worktree list` id, with the
- *  prompt, and its tab shown (`--focus`). Orca answers at once: it doesn't wait for the agent. */
-export function agentLaunchArgs({ worktreeId, agent, prompt }: AgentLaunch): string[] {
-  return ['agent', 'launch', '--agent', agent, '--worktree', `id:${worktreeId}`, '--prompt', prompt, '--focus', '--json']
+/** `orca agent launch` of a new agent in an existing worktree, by its `worktree list` id, with its
+ *  model and effort when given (`agentFlags`), the prompt, and its tab shown (`--focus`). Orca
+ *  answers at once: it doesn't wait for the agent. */
+export function agentLaunchArgs({ worktreeId, agent, model, effort, prompt }: AgentLaunch): string[] {
+  return ['agent', 'launch', ...agentFlags({ agent, model, effort }), '--worktree', `id:${worktreeId}`, '--prompt', prompt, '--focus', '--json']
 }
 
 export function worktreeActivateArgs(worktreeId: string): string[] {

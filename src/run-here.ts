@@ -1,6 +1,6 @@
 // Run here: where a launch goes, its checks, and the command, from Orca's answers. Pure; the
 // worker reads Orca, the agents of the destination's project host setup, and runs the launch.
-import type { AgentResolution } from './agent'
+import type { AgentResolution } from './agent-choice'
 import { agentLaunchArgs, findTaskWorktrees, type OrcaWorktree, type OrcaWorktreeStatus } from './orca'
 import type { ProjectRef, PromptTemplate, Task, TrackerKeys } from './protocol'
 import { buildPrompt, TEMPLATE_GONE } from './template'
@@ -48,7 +48,8 @@ export function runHereDestination({ projectId, task, taskWorktreeId, projects, 
 export type RunHere = {
   destination: RunHereDestination
   task: Task
-  /** What the agent chosen for the task resolves to in the destination's project host setup. */
+  /** What the agent choice made for the task resolves to in the destination's project host setup:
+   *  its agent, model and effort. */
   agent: AgentResolution
   /** The template chosen for the task, undefined when the project no longer lists it. */
   template: PromptTemplate | undefined
@@ -65,5 +66,6 @@ export function runHereLaunch({ destination, task, agent, template, keys }: RunH
   if (!agent.ok) return agent
   const prompt = buildPrompt(template.text, task, destination.project, destination.branch, keys)
   if (!prompt.ok) return prompt
-  return { ok: true, args: agentLaunchArgs({ worktreeId: destination.worktreeId, agent: agent.agent, prompt: prompt.prompt }) }
+  const { worktreeId } = destination
+  return { ok: true, args: agentLaunchArgs({ worktreeId, agent: agent.agent, model: agent.model, effort: agent.effort, prompt: prompt.prompt }) }
 }

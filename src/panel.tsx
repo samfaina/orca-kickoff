@@ -7,6 +7,7 @@ import {
   Button,
   Callout,
   Code,
+  CodeView,
   Collapsible,
   EmptyState,
   Field,
@@ -35,6 +36,7 @@ import {
   type PanelContext
 } from 'orca'
 import { KICKOFF_REPOSITORY_URL, type About } from './about'
+import { agentFlags, agentWithModel, resolveAgent, type AgentResolution } from './agent-choice'
 import {
   filterNameProblem,
   filterRecipes,
@@ -96,6 +98,7 @@ import {
   type SetupAgentsResult,
   type AvailableAgent,
   type LaunchRequest,
+  type ModelsResult,
   type ProjectChanges,
   type ProjectSettings,
   type ProjectRef,
@@ -350,6 +353,12 @@ let agentsAsked = 0
 /** How many `agents.load` haven't answered yet: the poll and a worktree refresh don't ask again
  *  meanwhile. */
 let agentsUnanswered = 0
+/** The models of each agent in each project host setup, by `modelsKey`, as last answered, or
+ *  `loading` until the first answer: asked lazily, for the agent the open template's agent choice
+ *  names in the selected worktree's setup, and kept while the panel is open. */
+const agentModels = atom<Record<string, ModelsResult | 'loading'>>({})
+/** Rises with each `models.load` of a key, so an answer older than the last one asked is dropped. */
+const modelsAsked = new Map<string, number>()
 /** Kickoff's version, for the line under Project settings: `unasked` until Project settings first
  *  opens, `asking` until the worker answers, then its answer, null when it has none. */
 const shownAbout = atom<'unasked' | 'asking' | About | null>('about', 'unasked', { persist: 'memory' })
@@ -995,6 +1004,7 @@ function openTemplate(id: string | null, origin: TemplatesOrigin): boolean {
     saving: false,
     confirmingDelete: false
   })
+  loadTemplateModels(false)
   return true
 }
 
@@ -1031,12 +1041,40 @@ function templateChanged(draft: TemplateDraft, shown: ShownSettings): boolean {
 }
 
 /** The Agent `Select` of the Prompt templates view, kept in the draft for Save: Orca's default
- *  agent is no agent choice. Another agent drops the model and the effort a choice named. */
+ *  agent is no agent choice. Another agent drops the model and the effort a choice named, and its
+ *  models are read when they weren't yet. */
 function chooseTemplateAgent(expected: TemplateDraft, agent: string): void {
   const draft = read(templateDraft)
   if (!draft || !isSameDraft(draft, expected) || draft.saving || agent === agentOf(draft.agent)) return
+  changeTemplateChoice(draft, agent === ORCA_DEFAULT ? undefined : { agent })
+  loadTemplateModels(false)
+}
+
+/** The Model `Select` of the Prompt templates view: "Default" drops the model and the effort, and
+ *  a model that lacks the chosen effort drops the effort. */
+function chooseTemplateModel(expected: TemplateDraft, model: string): void {
+  const draft = read(templateDraft)
+  const choice = draft?.agent
+  if (!draft || !choice || !isSameDraft(draft, expected) || draft.saving || model === (choice.model ?? DEFAULT_OPTION)) return
+  if (model === DEFAULT_OPTION) return changeTemplateChoice(draft, { agent: choice.agent })
+  const models = templateModels(draft)
+  const listed = models !== null && models !== 'loading' && models.kind === 'ready' ? models.models.find((candidate) => candidate.id === model) : undefined
+  const keepsEffort = choice.effort !== undefined && (listed?.efforts.some((effort) => effort.value === choice.effort) ?? false)
+  changeTemplateChoice(draft, keepsEffort ? { agent: choice.agent, model, effort: choice.effort } : { agent: choice.agent, model })
+}
+
+/** The Effort `Select` of the Prompt templates view: "Default" drops the effort. */
+function chooseTemplateEffort(expected: TemplateDraft, effort: string): void {
+  const draft = read(templateDraft)
+  const choice = draft?.agent
+  if (!draft || choice?.model === undefined || !isSameDraft(draft, expected) || draft.saving || effort === (choice.effort ?? DEFAULT_OPTION)) return
+  changeTemplateChoice(draft, effort === DEFAULT_OPTION ? { agent: choice.agent, model: choice.model } : { agent: choice.agent, model: choice.model, effort })
+}
+
+/** Keeps `choice` as the draft's agent choice for Save. */
+function changeTemplateChoice(draft: TemplateDraft, choice: AgentChoice | undefined): void {
   cancelConfirmDelete()
-  changeTemplateDraft(draft, { agent: agent === ORCA_DEFAULT ? undefined : { agent }, confirmingDelete: false, error: null })
+  changeTemplateDraft(draft, { agent: choice, confirmingDelete: false, error: null })
 }
 
 /** The view's Template `Select`, or + (`id: null`): opens that template at once, or, while the
@@ -1322,7 +1360,41 @@ async function loadAgents(): Promise<void> {
   } finally {
     agentsUnanswered--
   }
-  if (mine === agentsAsked) set(availableAgents, answer)
+  if (mine !== agentsAsked) return
+  set(availableAgents, answer)
+  // The open template's models are read again with the agents.
+  loadTemplateModels(true)
+}
+
+/** The key of an agent's models in a project host setup in `agentModels`. */
+const modelsKey = (setup: string, agent: string) => `${setup}\n${agent}`
+
+/** Asks for the models of `agent` in the project host setup `setup`, and keeps the last answer shown
+ *  until the new one arrives. A worker that doesn't answer counts as models that can't be read. */
+async function loadModels(setup: string, agent: string): Promise<void> {
+  const key = modelsKey(setup, agent)
+  const mine = (modelsAsked.get(key) ?? 0) + 1
+  modelsAsked.set(key, mine)
+  if (!(key in read(agentModels))) update(agentModels, (models) => ({ ...models, [key]: 'loading' as const }))
+  let answer: ModelsResult
+  try {
+    answer = await plugin.request('models.load', { agent, setup })
+  } catch (error) {
+    answer = { kind: 'error', message: `Kickoff's worker didn't answer (${errorCode(error)}).` }
+  }
+  if (modelsAsked.get(key) === mine) update(agentModels, (models) => ({ ...models, [key]: answer }))
+}
+
+/** Asks for the models of the agent the open template's agent choice names, in the selected
+ *  worktree's setup: always when `again`, as the agents' answer asks, else only when they weren't
+ *  asked for yet and no agents are being read, whose answer then asks. Nothing for Orca's default
+ *  agent, which offers no model, nor before the agents are read. */
+function loadTemplateModels(again: boolean): void {
+  const draft = read(templateDraft)
+  const agents = read(availableAgents)
+  const agent = agentOf(draft?.agent)
+  if (!draft || agent === ORCA_DEFAULT || agents?.kind !== 'ready') return
+  if (again || (agentsUnanswered === 0 && !(modelsKey(agents.selected, agent) in read(agentModels)))) void loadModels(agents.selected, agent)
 }
 
 /** Asks for the agents again when the ones shown miss a setup a card launches in: `selected`, the
@@ -1881,6 +1953,8 @@ export function setup(ctx: PanelContext): void {
   // An answer still on its way to the panel closed before is dropped.
   agentsAsked++
   set(availableAgents, null)
+  for (const [key, asked] of modelsAsked) modelsAsked.set(key, asked + 1)
+  set(agentModels, {})
   viewStateFor = undefined
   set(fieldText, '')
   set(trackerSearch, null)
@@ -3356,11 +3430,21 @@ function TemplatesView({ draft, shown, projectName }: { draft: TemplateDraft; sh
   )
 }
 
-/** The template's Agent, under its text: the agents Orca can start in the selected worktree's
- *  project host setup, with a note when they can't be read. */
+/** The template's agent choice, under its text: its Agent, among the agents Orca can start in the
+ *  selected worktree's project host setup, with a note when they can't be read; its Model and
+ *  Effort, unless the agent has no models; and what a launch with it passes Orca, or why it
+ *  can't launch. The arguments are a Run here's: a Start of OpenCode with a model fails, as
+ *  launching says. */
 function TemplateAgent({ draft }: { draft: TemplateDraft }) {
   const agents = launchAgents(read(availableAgents), null)
   const value = agentOf(draft.agent)
+  const models = templateModels(draft)
+  const loading = models === 'loading'
+  const showsModels = models === null || loading || models.kind === 'error' || (models.kind === 'ready' && models.models.length > 0)
+  const ready = models !== null && !loading ? models : undefined
+  const model = loading ? undefined : draft.agent?.model
+  const effort = model === undefined ? undefined : draft.agent?.effort
+  const launch = templateLaunch(draft, agents, models)
   return (
     <Stack gap="xs">
       <Select label="Agent" value={value} options={agentOptions(agents, value)} disabled={draft.saving} onChange={(agent) => chooseTemplateAgent(draft, agent)} />
@@ -3369,8 +3453,80 @@ function TemplateAgent({ draft }: { draft: TemplateDraft }) {
           Couldn't read Orca's agents.
         </Text>
       ) : null}
+      {showsModels ? (
+        <Select
+          label="Model"
+          value={model ?? DEFAULT_OPTION}
+          options={modelOptions(ready, model)}
+          disabled={draft.saving || loading}
+          onChange={(chosen) => chooseTemplateModel(draft, chosen)}
+        />
+      ) : null}
+      {showsModels ? (
+        <Select
+          label="Effort"
+          value={effort ?? DEFAULT_OPTION}
+          options={effortOptions(ready, model, effort)}
+          disabled={draft.saving || loading}
+          onChange={(chosen) => chooseTemplateEffort(draft, chosen)}
+        />
+      ) : null}
+      {launch === null ? null : launch.ok ? (
+        <CodeView language="shell" wrap label="Launch arguments" code={agentFlags(launch).join(' ')} />
+      ) : (
+        <Text size="sm" tone="danger">
+          {launch.message}
+        </Text>
+      )}
     </Stack>
   )
+}
+
+/** The value of the "Default" option of the Model and Effort `Select`s: no model, or no effort. */
+const DEFAULT_OPTION = 'default'
+
+/** The models of the agent the draft's agent choice names, in the selected worktree's project host
+ *  setup: `loading` until they or the agents are read, an error when the agents can't be read, and
+ *  null for Orca's default agent, which offers no model. */
+function templateModels(draft: TemplateDraft): ModelsResult | 'loading' | null {
+  const agent = agentOf(draft.agent)
+  if (agent === ORCA_DEFAULT) return null
+  const agents = read(availableAgents)
+  if (agents === null) return 'loading'
+  if (agents.kind === 'error') return agents
+  return read(agentModels)[modelsKey(agents.selected, agent)] ?? 'loading'
+}
+
+/** What a Run here with the draft's agent choice passes Orca, or why it can't launch, as the worker
+ *  resolves it; null until the agents, and the models a named model needs, are read. */
+function templateLaunch(draft: TemplateDraft, agents: AgentsResult | null, models: ModelsResult | 'loading' | null): AgentResolution | null {
+  if (agents === null || (agentWithModel(draft.agent) !== null && models === 'loading')) return null
+  return resolveAgent(draft.agent, agents, models !== null && models !== 'loading' ? { models } : {})
+}
+
+/** The Model `Select`'s options: "Default", then the agent's models by label when they are read,
+ *  and `chosen` when they lack it, marked not available, or by its id when they can't be read. */
+function modelOptions(models: ModelsResult | undefined, chosen: string | undefined): AgentOption[] {
+  const listed = models?.kind === 'ready' ? models.models : null
+  const options = [{ value: DEFAULT_OPTION, label: 'Default' }, ...(listed ?? []).map((model) => ({ value: model.id, label: model.label }))]
+  if (chosen !== undefined && !options.some((option) => option.value === chosen)) {
+    options.push({ value: chosen, label: listed === null ? chosen : `${chosen} (not available)` })
+  }
+  return options
+}
+
+/** The Effort `Select`'s options: "Default", then, with a model chosen, its efforts by label, and
+ *  `chosen` when they lack it, marked not available, or by its id when the models can't be read. */
+function effortOptions(models: ModelsResult | undefined, model: string | undefined, chosen: string | undefined): AgentOption[] {
+  const options = [{ value: DEFAULT_OPTION, label: 'Default' }]
+  if (model === undefined) return options
+  const listed = models?.kind === 'ready' ? models.models : null
+  const efforts = listed?.find((candidate) => candidate.id === model)?.efforts ?? []
+  options.push(...efforts.map((effort) => ({ value: effort.value, label: effort.label })))
+  if (chosen !== undefined && !options.some((option) => option.value === chosen)) {
+    options.push({ value: chosen, label: listed === null ? chosen : `${chosen} (not available)` })
+  }
+  return options
 }
 
 /** What + offers on Jira, in place of the panel view, as the filter editor is: the title row with
