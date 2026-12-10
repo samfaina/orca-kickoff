@@ -1177,7 +1177,7 @@ test('a Start of a Linear task already linked in Orca creates nothing, and Run h
   assert.deepEqual(creates(started.calls), [])
 
   const here = await start({ ...ORCA_OK, 'orca agent launch': wrap({ outcome: { kind: 'terminal' } }) }, { storage: linearSettings() })
-  assert.deepEqual(await here.worker.request('task.runHere', { projectId: 'github:acme/web', task: eng12, templateId: 'default' }), { ok: true })
+  assert.deepEqual(await here.worker.request('task.runHere', { projectId: 'github:acme/web', task: eng12, templateId: 'default', taskWorktreeId: null }), { ok: true })
   const launch = here.calls.find((call) => call.args[0] === 'agent' && call.args[1] === 'launch')
   assert.deepEqual(launch?.args, [
     'agent', 'launch', '--agent', 'claude', '--worktree', 'id:r1::/src/web', '--prompt', `Complete ENG-12: ${eng12.url}`, '--focus', '--json'
@@ -1745,7 +1745,16 @@ const shipTemplate = (project: Record<string, unknown> = {}) => ({
   }
 })
 
-const runWeb42 = { projectId: 'github:acme/web', task: issue42, templateId: 't-ship' }
+const runWeb42 = { projectId: 'github:acme/web', task: issue42, templateId: 't-ship', taskWorktreeId: null }
+
+/** `worktree ps` with the web project's main worktree selected on `main`, and #42's task worktree
+ *  on its own branch, where Codex runs. */
+const PS_STARTED = wrap({
+  worktrees: [
+    { worktreeId: 'r1::/src/web', isActive: true, branch: 'refs/heads/main', agents: [] },
+    { worktreeId: 'r1::/src/web-42', isActive: false, branch: 'refs/heads/issue-42-add-dark-mode', agents: [{ agentType: 'codex', state: 'working', mainAgent: true }] }
+  ]
+})
 
 test('Run here launches the agent in the active worktree with the prompt filled, {{branch}} its current branch, and creates no worktree', async () => {
   const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree ps': psWith('web', 'refs/heads/someone/spike'), 'orca agent launch': LAUNCHED }, { storage: shipTemplate() })
@@ -1777,7 +1786,37 @@ test('Run here refuses, launching nothing, when no worktree is active, reading n
   }
 })
 
-test('Run here refuses, launching nothing, a task that already has a task worktree', async () => {
+test('Run here on a started task launches in its task worktree, though another is selected and an agent runs there, {{branch}} its branch, checking the agent on its host', async () => {
+  const { worker, calls } = await start(
+    { ...ORCA_OK, 'orca worktree list': worktreesWith(started42), 'orca worktree ps': PS_STARTED, 'orca agent launch': LAUNCHED },
+    { storage: shipTemplate() }
+  )
+  assert.deepEqual(await worker.request('task.runHere', { ...runWeb42, taskWorktreeId: 'r1::/src/web-42' }), { ok: true })
+  assert.deepEqual(agentChecks(calls), [['agent', 'installed', '--worktree', 'id:r1::/src/web-42', '--json']])
+  assert.deepEqual(launches(calls).map((call) => call.args), [
+    ['agent', 'launch', '--agent', 'claude', '--worktree', 'id:r1::/src/web-42', '--prompt', '/ship-tickets #42 on issue-42-add-dark-mode in acme/web', '--focus', '--json']
+  ])
+  assert.equal(creates(calls).length, 0)
+})
+
+test('Run here refuses, launching nothing and reading no agents, when the task worktree its card showed is no longer the task\'s', async () => {
+  const unlinked = { ...started42, displayName: 'dark-mode-spike', linkedIssue: null }
+  const cases = [
+    { worktrees: worktreesWith(), message: "#42's task worktree is gone. Reload the tasks." },
+    { worktrees: worktreesWith(unlinked), message: "dark-mode-spike is no longer #42's task worktree. Reload the tasks." }
+  ]
+  for (const { worktrees, message } of cases) {
+    const { worker, calls } = await start(
+      { ...ORCA_OK, 'orca worktree list': worktrees, 'orca worktree ps': PS_STARTED, 'orca agent launch': LAUNCHED },
+      { storage: shipTemplate() }
+    )
+    assert.deepEqual(await worker.request('task.runHere', { ...runWeb42, taskWorktreeId: 'r1::/src/web-42' }), { ok: false, message })
+    assert.deepEqual(agentChecks(calls), [])
+    assert.equal(launches(calls).length, 0)
+  }
+})
+
+test('Run here refuses, launching nothing, a task shown as not started that has been started since', async () => {
   const { worker, calls } = await start(
     { ...ORCA_OK, 'orca worktree list': worktreesWith(started42), 'orca worktree ps': psWith('web'), 'orca agent launch': LAUNCHED },
     { storage: shipTemplate() }

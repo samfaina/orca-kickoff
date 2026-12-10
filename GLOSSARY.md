@@ -105,11 +105,11 @@ A regular expression, part of the branch settings, whose every match is removed 
 _Avoid_: Title filter, title regex
 
 **Start**:
-The user action that creates a task worktree for a task and launches an agent in it with the prompt filled from the chosen prompt template. A task is started once; a task that already has a task worktree can't be started again.
+The user action that creates a task worktree for a task and launches an agent in it with the prompt filled from the chosen prompt template. A task is started once; a task that already has a task worktree can't be started again, but it can be run here, in that worktree.
 _Avoid_: Launch, kick off, run, Run here (that launches an agent without a task worktree)
 
 **Run here**:
-The user action that launches a new agent in the worktree selected in Orca's sidebar, as it is, with the prompt filled from the chosen prompt template and a task. It creates no worktree, no branch and no link, so the task is not started and can be run here again. Only a task that has not been started offers it.
+The user action that launches a new agent in a worktree that already exists, as it is, with the prompt filled from the chosen prompt template and a task: the task's task worktree once the task is started, otherwise the worktree selected in Orca's sidebar. That worktree is then the one selected. It creates no worktree, no branch and no link, so a task that has not been started stays so, and any task can be run here again, also while another agent runs in the same worktree.
 _Avoid_: Start here, start without worktree, snippet
 
 **Task worktree**:

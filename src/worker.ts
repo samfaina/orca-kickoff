@@ -43,6 +43,7 @@ import {
   type AgentsResult,
   type JiraSitesResult,
   type LaunchRequest,
+  type RunHereRequest,
   type LinearChoicesResult,
   type ProjectRef,
   type ProjectSettings,
@@ -54,7 +55,7 @@ import {
   type WorktreesResult
 } from './protocol'
 import { taskLister } from './providers'
-import { runHereLaunch } from './run-here'
+import { runHereDestination, runHereLaunch } from './run-here'
 import { JIRA_CONNECTION_ARGS, parseJiraSites } from './providers/jira-orca'
 import {
   LINEAR_PROJECT_LIST_TIMEOUT_MS,
@@ -309,7 +310,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
 
   /** Runs a Run here of the task, or joins the one of the same task still running, so two presses
    *  launch one agent. */
-  function runHere(launch: LaunchRequest): Promise<ActionResult> {
+  function runHere(launch: RunHereRequest): Promise<ActionResult> {
     const id = `${launch.projectId}\n${launch.task.key}`
     const running = runningHere.get(id)
     if (running) return running
@@ -318,23 +319,23 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
     return ran
   }
 
-  /** Reads Orca and the settings, then launches the agent in the active worktree once `runHereLaunch`
-   *  finds nothing in the way. Orca answers the launch in under a second, so this waits for it. */
-  async function checkAndLaunch(id: string, { projectId, task, templateId, agent: choice }: LaunchRequest): Promise<ActionResult> {
+  /** Reads Orca and the settings, then launches the agent in the worktree the task's card showed as
+   *  its destination once `runHereDestination` and `runHereLaunch` find nothing in the way. Orca
+   *  answers the launch in under a second, so this waits for it. */
+  async function checkAndLaunch(id: string, { projectId, task, templateId, agent: choice, taskWorktreeId }: RunHereRequest): Promise<ActionResult> {
     try {
       // The task is about to have a task worktree. The other way round needs no check: a Run here
       // creates nothing a Start would collide with.
       if (creating.has(id) || checking.has(id)) return { ok: false, message: `${task.key} is being started. Wait for its worktree.` }
       const [state, stored] = await Promise.all([readOrca(), readStoredSettings()])
+      const where = runHereDestination({ projectId, task, taskWorktreeId, ...state })
+      if (!where.ok) return where
       const settings = projectSettings(stored, projectId)
-      // The launch runs in the active worktree, so its host's agents are the ones to check. With none
-      // active, runHereLaunch refuses before it looks at the agent.
-      const activeId = findActiveWorktreeId(state.statuses)
-      const agents: AgentsResult = activeId === null ? { kind: 'error', message: NO_ACTIVE_WORKTREE } : await readAgents(activeId)
+      // The launch runs in the destination, so its host's agents are the ones to check.
+      const agents = await readAgents(where.destination.worktreeId)
       const launch = runHereLaunch({
-        projectId,
+        destination: where.destination,
         task,
-        ...state,
         // The agent chosen on the task's card, else the project's agent choice.
         agent: resolveAgent(choice ?? settings.agent, agents),
         template: findTemplate(settings, globalTemplates(stored), templateId),

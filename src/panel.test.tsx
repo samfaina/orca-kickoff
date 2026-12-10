@@ -516,7 +516,7 @@ test('a Jira card without a worktree shows its status as an accent badge before 
 /** A started task's worktree, running `claude`. */
 const started = { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: 'claude' }
 
-test('a card with a worktree shows its key and title, then the worktree as a truncated link, then its agent', async () => {
+test('a card with a worktree shows its key and title, then the worktree as a truncated link, then its agent, then the launch row without Start', async () => {
   const cases = [
     { key: '#42', list: ready([task('#42', { labels: ['ui'] })], { worktrees: { '#42': started } }) },
     {
@@ -527,7 +527,7 @@ test('a card with a worktree shows its key and title, then the worktree as a tru
   for (const { key, list } of cases) {
     const view = await show(list)
     const card = cardOf(view, key)
-    const [heading, name, agent, ...rest] = elementsIn(card)
+    const [heading, name, agent, row, ...rest] = elementsIn(card)
     assert.equal(wordsOf(heading), `${key} Task ${key}`)
     assert.equal(name.type, 'Text')
     assert.equal(name.props?.truncate, true)
@@ -536,6 +536,7 @@ test('a card with a worktree shows its key and title, then the worktree as a tru
       ['issue-42-add-dark-mode']
     )
     assert.equal(wordsOf(agent), 'Agent: claude')
+    assert.equal(nodesIn(row, (node) => node.key === `run-here:${key}`).length, 1)
     assert.deepEqual(rest, [])
     assert.deepEqual(badgesIn(card), [])
     assert.equal(nodesIn(card, (node) => node.key === `start:${key}`).length, 0)
@@ -578,11 +579,11 @@ test('a card shows its assignee on GitHub and Jira, after the status and labels 
   const cases = [
     { key: '#42', list: ready([github]), rows: ['#42 Task #42', 'Assignee: octocat', ''] },
     { key: 'WEB-12', list: ready([jira], { provider: 'jira-twg' }), rows: ['WEB-12 Task WEB-12', 'In Progress', 'Assignee: Ana Example', ''] },
-    { key: '#42', list: ready([github], { worktrees: { '#42': started } }), rows: ['#42 Task #42', 'issue-42-add-dark-mode', 'Assignee: octocat', 'Agent: claude'] },
+    { key: '#42', list: ready([github], { worktrees: { '#42': started } }), rows: ['#42 Task #42', 'issue-42-add-dark-mode', 'Assignee: octocat', 'Agent: claude', ''] },
     {
       key: 'WEB-12',
       list: ready([jira], { provider: 'jira-twg', worktrees: { 'WEB-12': started } }),
-      rows: ['WEB-12 Task WEB-12', 'issue-42-add-dark-mode', 'Assignee: Ana Example', 'Agent: claude']
+      rows: ['WEB-12 Task WEB-12', 'issue-42-add-dark-mode', 'Assignee: Ana Example', 'Agent: claude', '']
     }
   ]
   for (const { key, list, rows } of cases) {
@@ -603,7 +604,8 @@ test('a card without assignees has no assignee line, with or without a worktree'
 test('a card whose worktree runs no agent shows no agent line', async () => {
   const view = await show(ready([task('#42')], { worktrees: { '#42': { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: null } } }))
   assert.equal(agentShown(view, '#42'), null)
-  assert.equal(elementsIn(cardOf(view, '#42')).length, 2)
+  // The heading, the worktree, then the launch row.
+  assert.equal(elementsIn(cardOf(view, '#42')).length, 3)
 })
 
 test('a card that can start ends its row with Run here, a terminal icon, then Start, a play icon, with no switch; both disabled without worktrees', async () => {
@@ -1506,7 +1508,7 @@ test('pressing Run here runs the task here with its template; the card keeps its
   })
   const before = storedProject(host)
   await view.press(runHereButton('#42'))
-  assert.deepEqual(runs, [{ projectId: 'github:acme/web', task: task('#42'), templateId: 'default', agent: 'orca-default' }])
+  assert.deepEqual(runs, [{ projectId: 'github:acme/web', task: task('#42'), templateId: 'default', agent: 'orca-default', taskWorktreeId: null }])
   assert.deepEqual(starts, [])
   assert.deepEqual(looksOf(view, '#42'), bothOutline)
   assert.deepEqual(storedProject(host), before)
@@ -1638,11 +1640,62 @@ test("a Run here the worker doesn't answer says so on the card", async () => {
   assert.ok(view.find({ type: 'Text', text: "Kickoff's worker didn't answer (timeout). Look in Orca whether an agent started for #42." }))
 })
 
-test("a started task's card has neither Start nor Run here", async () => {
-  const { view } = await showWith({ 'tasks.load': ready([task('#42')], { worktrees: { '#42': started } }) }, stored({ templates: [ship], defaultTemplateId: 't-ship' }))
+test("a started task's card keeps its worktree and agent, then a row of the template Select, the agent Select and Run here, named after its worktree, and no Start", async () => {
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')], { worktrees: { '#42': started } }) }, twoTemplates)
+  const [, worktree, agent, row, ...rest] = elementsIn(cardOf(view, '#42'))
+  assert.deepEqual(nodesIn(worktree, (node) => node.type === 'Link').map(wordsOf), ['issue-42-add-dark-mode'])
+  assert.equal(wordsOf(agent), 'Agent: claude')
+  assertProps(row, { direction: 'row', align: 'center', justify: 'end', gap: 'xs' })
+  const [select, agentHolder, run, ...others] = elementsIn(row)
+  assert.deepEqual(nodesIn(select, (node) => node.type === 'Select').map((node) => node.props?.label), ['Template for #42'])
+  assert.deepEqual(nodesIn(agentHolder, (node) => node.type === 'Select').map((node) => node.props?.label), ['Agent for #42'])
+  assert.equal(nodesIn(run, (node) => node.key === 'run-here:#42').length, 1)
+  assert.deepEqual(others, [])
+  assert.deepEqual(rest, [])
+  assertProps(view.find(runHereButton('#42'))!, { icon: 'terminal', variant: 'outline', tooltip: 'Run in issue-42-add-dark-mode', disabled: false })
   assert.equal(view.find(startButton('#42')), null)
-  assert.equal(view.find(runHereButton('#42')), null)
   assert.equal(view.find({ type: 'Switch' }), null)
+})
+
+test("Run here on a started task's card asks for a run in the task worktree it shows, with the template and agent chosen on the card", async () => {
+  const runs: unknown[] = []
+  const { view } = await showWith(
+    { 'tasks.load': ready([task('#42'), task('#7')], { worktrees: { '#42': started } }), 'task.runHere': (input) => (runs.push(input), { ok: true }) },
+    twoTemplates
+  )
+  await view.select(cardTemplate('#42'), 't-impl')
+  await view.select(cardAgent('#42'), 'codex')
+  await view.press(runHereButton('#42'))
+  await view.press(runHereButton('#7'))
+  assert.deepEqual(runs, [
+    { projectId: 'github:acme/web', task: task('#42'), templateId: 't-impl', agent: 'codex', taskWorktreeId: 'r1::/src/web-42' },
+    { projectId: 'github:acme/web', task: task('#7'), templateId: 't-triage', agent: 'orca-default', taskWorktreeId: null }
+  ])
+})
+
+test("while a started task's Run here runs, its spinner takes the place of the row under the worktree and agent, and a failure shows on the card", async () => {
+  const run = held()
+  const { view } = await showWith(
+    {
+      'tasks.load': ready([task('#42')], { worktrees: { '#42': started } }),
+      'task.runHere': async () => {
+        await run.released
+        return { ok: false, message: "issue-42-add-dark-mode is no longer #42's task worktree. Reload the tasks." }
+      }
+    },
+    stored({ templates: [ship], defaultTemplateId: 't-ship' })
+  )
+  const pressed = view.press(runHereButton('#42'))
+  await drawn(view, { type: 'Spinner', label: 'Running #42 here' })
+  const [, worktree, agent, spinner, ...rest] = elementsIn(cardOf(view, '#42'))
+  assert.equal(nodesIn(worktree, (node) => node.type === 'Link').length, 1)
+  assert.equal(wordsOf(agent), 'Agent: claude')
+  assert.equal(spinner.type, 'Spinner')
+  assert.deepEqual(rest, [])
+  run.release()
+  await pressed
+  assert.equal(view.find({ type: 'Text', text: "issue-42-add-dark-mode is no longer #42's task worktree. Reload the tasks." })?.props.tone, 'danger')
+  assert.ok(view.find(runHereButton('#42')))
 })
 
 test('a change of default template shows in the cards without a choice of their own', async () => {

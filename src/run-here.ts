@@ -1,17 +1,54 @@
-// Run here: the checks of a launch in the worktree selected in Orca, and the command, from Orca's
-// answers. Pure; the worker reads Orca and runs the launch.
+// Run here: where a launch goes, its checks, and the command, from Orca's answers. Pure; the
+// worker reads Orca, the agents of the destination's host, and runs the launch.
 import type { AgentResolution } from './agent'
 import { agentLaunchArgs, findTaskWorktrees, type OrcaWorktree, type OrcaWorktreeStatus } from './orca'
 import type { ProjectRef, PromptTemplate, Task, TrackerKeys } from './protocol'
 import { buildPrompt, TEMPLATE_GONE } from './template'
 
-export type RunHere = {
+export type RunHereWhere = {
   projectId: string
   task: Task
+  /** The task worktree the task's card showed, null when it showed the task as not started. */
+  taskWorktreeId: string | null
   projects: ProjectRef[]
   worktrees: OrcaWorktree[]
   statuses: OrcaWorktreeStatus[]
-  /** What the agent chosen for the task resolves to on the active worktree's host. */
+}
+
+/** The worktree a Run here launches in, of `project`, and its current branch, '' when it has none. */
+export type RunHereDestination = { project: ProjectRef; worktreeId: string; branch: string }
+
+/** The worktree a Run here of `task` launches in, the one its card showed as its destination, or
+ *  why there is none. A started task runs in its task worktree, whichever worktree is selected; a
+ *  card that showed one refuses when Orca no longer links it to the task. A task that has not been
+ *  started runs in the worktree selected in Orca, which must be one of `projectId`; a card that
+ *  showed none refuses when the task has been started since. It never falls back from one
+ *  destination to the other. */
+export function runHereDestination({ projectId, task, taskWorktreeId, projects, worktrees, statuses }: RunHereWhere): { ok: true; destination: RunHereDestination } | { ok: false; message: string } {
+  const project = projects.find((candidate) => candidate.id === projectId)
+  if (!project) return { ok: false, message: `Orca has no project "${projectId}".` }
+  const branchOf = (worktreeId: string) => statuses.find((row) => row.worktreeId === worktreeId)?.branch ?? ''
+  const started = findTaskWorktrees(task.tracker, projectId, worktrees, statuses)[task.key]
+  if (taskWorktreeId !== null) {
+    if (started?.worktreeId === taskWorktreeId) return { ok: true, destination: { project, worktreeId: taskWorktreeId, branch: branchOf(taskWorktreeId) } }
+    const shown = worktrees.find((candidate) => candidate.id === taskWorktreeId)?.name ?? ''
+    const message = shown !== '' ? `${shown} is no longer ${task.key}'s task worktree.` : `${task.key}'s task worktree is gone.`
+    return { ok: false, message: `${message} Reload the tasks.` }
+  }
+  const active = statuses.find((row) => row.isActive)
+  if (!active) return { ok: false, message: `No worktree is selected in Orca. Select a worktree of ${project.name} to run ${task.key} here.` }
+  const worktree = worktrees.find((candidate) => candidate.id === active.worktreeId)
+  if (worktree?.projectId !== projectId) {
+    return { ok: false, message: `The worktree selected in Orca isn't one of ${project.name}. Select a worktree of ${project.name} to run ${task.key} here.` }
+  }
+  if (started) return { ok: false, message: `${task.key} already has a task worktree, ${started.name}. Reload the tasks.` }
+  return { ok: true, destination: { project, worktreeId: worktree.id, branch: active.branch } }
+}
+
+export type RunHere = {
+  destination: RunHereDestination
+  task: Task
+  /** What the agent chosen for the task resolves to on the destination's host. */
   agent: AgentResolution
   /** The template chosen for the task, undefined when the project no longer lists it. */
   template: PromptTemplate | undefined
@@ -19,25 +56,13 @@ export type RunHere = {
   keys: TrackerKeys
 }
 
-/** The `orca agent launch` of a Run here of `task` in the active worktree, or why there is none: no
- *  worktree is active, it belongs to another project than `projectId`, the task already has a task
- *  worktree, the agent doesn't resolve, the template is gone, or the prompt is over the
- *  limit. The worktree is checked first: with none active, the agents can't be read either. `{{branch}}`
- *  is the active worktree's current branch, only as text. */
-export function runHereLaunch({ projectId, task, projects, worktrees, statuses, agent, template, keys }: RunHere): { ok: true; args: string[] } | { ok: false; message: string } {
-  const project = projects.find((candidate) => candidate.id === projectId)
-  if (!project) return { ok: false, message: `Orca has no project "${projectId}".` }
-  const active = statuses.find((row) => row.isActive)
-  if (!active) return { ok: false, message: `No worktree is selected in Orca. Select a worktree of ${project.name} to run ${task.key} here.` }
-  const worktree = worktrees.find((candidate) => candidate.id === active.worktreeId)
-  if (worktree?.projectId !== projectId) {
-    return { ok: false, message: `The worktree selected in Orca isn't one of ${project.name}. Select a worktree of ${project.name} to run ${task.key} here.` }
-  }
-  const started = findTaskWorktrees(task.tracker, projectId, worktrees, statuses)[task.key]
-  if (started) return { ok: false, message: `${task.key} already has a task worktree, ${started.name}. Reload the tasks.` }
+/** The `orca agent launch` of a Run here of `task` in `destination`, or why there is none: the
+ *  agent doesn't resolve, the template is gone, or the prompt is over the limit. `{{branch}}` is the
+ *  destination's current branch, only as text. `--focus` leaves the destination selected in Orca. */
+export function runHereLaunch({ destination, task, agent, template, keys }: RunHere): { ok: true; args: string[] } | { ok: false; message: string } {
   if (!agent.ok) return agent
   if (!template) return { ok: false, message: TEMPLATE_GONE }
-  const prompt = buildPrompt(template.text, task, project, active.branch, keys)
+  const prompt = buildPrompt(template.text, task, destination.project, destination.branch, keys)
   if (!prompt.ok) return prompt
-  return { ok: true, args: agentLaunchArgs({ worktreeId: worktree.id, agent: agent.agent, prompt: prompt.prompt }) }
+  return { ok: true, args: agentLaunchArgs({ worktreeId: destination.worktreeId, agent: agent.agent, prompt: prompt.prompt }) }
 }

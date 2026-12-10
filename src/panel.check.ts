@@ -333,6 +333,31 @@ export default defineCheck({
     },
     requests: answers(ready(web, 'github', githubTasks.slice(0, 3)))
   },
+  // Two templates, #42 started with Claude running in its task worktree: its card keeps the
+  // worktree link and the agent line, then the template and agent Selects and Run here, whose
+  // tooltip names the task worktree, and no Start. The other cards show Run here and Start.
+  'run-here-started': {
+    storage: {
+      settings: {
+        version: 1,
+        projects: {
+          [web.id]: {
+            providers: {},
+            templates: [
+              { id: 'triage', name: 'Triage', text: '/triage {{task_key}}' },
+              { id: 'implement', name: 'Implement', text: '/implement {{task_key}}' }
+            ],
+            defaultTemplateId: 'implement'
+          }
+        }
+      }
+    },
+    requests: answers(
+      ready(web, 'github', githubTasks.slice(0, 3), {
+        worktrees: { '#42': { worktreeId: 'wt-42', name: 'issue-42-add-dark-mode-to-settings', agent: 'claude' } }
+      })
+    )
+  },
   // A project set to Codex, with two templates: each card shows the template Select, the agent
   // Select on Codex, Run here and Start. A card set to another agent on its Select, such as Claude
   // on #41, keeps Run here; Project settings keep Codex.
