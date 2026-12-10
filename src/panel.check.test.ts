@@ -130,6 +130,21 @@ test('run-here shows Run here and Start on every card, both outline with no tone
   assert.equal(shown.find({ type: 'Switch', label: 'New worktree' }), null)
 })
 
+test("run-here-started shows #42's card started, with its worktree and agent, then the template and agent Selects and Run here named after its worktree, and no Start", async () => {
+  const shown = await render('run-here-started')
+  assert.ok(shown.find({ type: 'Link', text: 'issue-42-add-dark-mode-to-settings' }))
+  assert.ok(shown.find({ text: 'Agent: claude' }))
+  assert.ok(shown.find({ type: 'Select', label: 'Template for #42' }))
+  assert.ok(shown.find({ type: 'Select', label: 'Agent for #42' }))
+  const run = shown.find({ role: 'button', label: 'Run #42 here' })
+  assert.equal(run?.props.tooltip, 'Run in issue-42-add-dark-mode-to-settings')
+  assert.equal(run?.disabled, false)
+  assert.equal(shown.find({ role: 'button', label: 'Start #42' }), null)
+  // The cards of the tasks not started keep Start, and Run here in the selected worktree.
+  assert.equal(shown.find({ role: 'button', label: 'Run #41 here' })?.props.tooltip, 'Run here, in the selected worktree')
+  assert.ok(shown.find({ role: 'button', label: 'Start #41' }))
+})
+
 test('card-agent offers each card the agent Select on Codex, with no None, and Run here; a card set to Claude keeps it, and Project settings keep Codex', async () => {
   const shown = await render('card-agent')
   const options = shown.find({ type: 'Select', label: 'Agent for #41' })?.props.options as { label: string }[]

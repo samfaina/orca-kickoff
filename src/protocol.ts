@@ -610,6 +610,11 @@ export type ActionResult = { ok: true } | { ok: false; message: string }
  *  agent chosen on its card. Without `agent`, the worker launches the project's agent choice. */
 export type LaunchRequest = { projectId: string; task: Task; templateId: string; agent?: AgentChoice }
 
+/** What a Run here of a task is asked with: a Start's request and `taskWorktreeId`, the id of the
+ *  task worktree its card showed, or null when the card showed the task as not started. The card
+ *  showed where the agent would run, so the worker launches there or nowhere. */
+export type RunHereRequest = LaunchRequest & { taskWorktreeId: string | null }
+
 /** A Start's answer. `underWay`: Orca is creating the worktree and `start.ended` follows;
  *  otherwise the task already has its worktree. */
 export type StartResult = { ok: true; underWay: boolean } | { ok: false; message: string }
@@ -635,9 +640,10 @@ declare module 'orca' {
      *  task's card: read again on each request. An error with no active worktree. */
     'agents.load': { input: {}; output: AgentsResult }
     'task.start': { input: LaunchRequest; output: StartResult }
-    /** A Run here: a new agent in the worktree selected in Orca, with the template's prompt for
-     *  the task, and no worktree created. It answers once Orca reports the launch. */
-    'task.runHere': { input: LaunchRequest; output: ActionResult }
+    /** A Run here: a new agent in the task's task worktree, or, for a task that has not been
+     *  started, in the worktree selected in Orca, with the template's prompt for the task, and no
+     *  worktree created. It answers once Orca reports the launch. */
+    'task.runHere': { input: RunHereRequest; output: ActionResult }
     'starts.load': { input: { projectId: string }; output: StartsResult }
     'worktree.open': { input: { worktreeId: string }; output: ActionResult }
     /** Kickoff's version, for the line under Project settings, and whether it is a development

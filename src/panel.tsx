@@ -1606,11 +1606,12 @@ async function askStart(projectId: string, task: Task): Promise<StartResult> {
   }
 }
 
-/** Runs the task here with its card's template, or joins the Run here of the card still running,
- *  so two presses launch one agent. The card shows a spinner until the worker answers, then a
- *  failure's message. Kickoff keeps no record of it: a worktree the agent links to the task shows
- *  through the worktree refresh. */
-function runTaskHere(task: Task): Promise<void> {
+/** Runs the task here with its card's template, in `taskWorktreeId`, the task worktree its card
+ *  shows, or, with none, in the worktree selected in Orca; or joins the Run here of the card still
+ *  running, so two presses launch one agent. The card shows a spinner until the worker answers,
+ *  then a failure's message. Kickoff keeps no record of it: a worktree the agent links to the task
+ *  shows through the worktree refresh. */
+function runTaskHere(task: Task, taskWorktreeId: string | null): Promise<void> {
   const projectId = readyProjectId()
   if (!projectId) return Promise.resolve()
   const key = cardKey(projectId, task.key)
@@ -1618,7 +1619,7 @@ function runTaskHere(task: Task): Promise<void> {
   if (running) return running
   update(runningHere, (keys): Record<string, true> => ({ ...keys, [key]: true as const }))
   setTaskError(task.key, null)
-  const run = askRunHere(projectId, task).then((answer) => {
+  const run = askRunHere(projectId, task, taskWorktreeId).then((answer) => {
     // A panel opened again since then has its own Run heres, which this one must not end.
     if (hereRuns.get(key) !== run) return
     hereRuns.delete(key)
@@ -1630,8 +1631,8 @@ function runTaskHere(task: Task): Promise<void> {
 }
 
 /** Saves pending settings, then asks the worker to run the task here with the template and agent
- *  chosen for it. A failed save asks the worker nothing. Never rejects. */
-async function askRunHere(projectId: string, task: Task): Promise<ActionResult> {
+ *  chosen for it, where its card showed. A failed save asks the worker nothing. Never rejects. */
+async function askRunHere(projectId: string, task: Task, taskWorktreeId: string | null): Promise<ActionResult> {
   try {
     await settingsSave.saveNow()
   } catch (error) {
@@ -1640,7 +1641,7 @@ async function askRunHere(projectId: string, task: Task): Promise<ActionResult> 
   try {
     const shown = await settingsShownFor(projectId)
     if (!shown.ok) return shown
-    return await plugin.request('task.runHere', launchOf(shown.settings, task), { timeoutMs: RUN_HERE_TIMEOUT_MS })
+    return await plugin.request('task.runHere', { ...launchOf(shown.settings, task), taskWorktreeId }, { timeoutMs: RUN_HERE_TIMEOUT_MS })
   } catch (error) {
     return { ok: false, message: `Kickoff's worker didn't answer (${errorCode(error)}). Look in Orca whether an agent started for ${task.key}.` }
   }
@@ -2985,14 +2986,14 @@ function assigneeLine(task: Task): string | null {
 }
 
 /** One row per part: the key and the whole title; the worktree, or the status and labels; the
- *  assignees; the agent; the template, the agent chosen for the task, Run here and Start, while
- *  there is no worktree. */
+ *  assignees; the agent; the template, the agent chosen for the task, Run here, and Start while
+ *  there is no worktree. Run here launches in the worktree the card shows, else in the selected one. */
 function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: string; worktrees: Record<string, TaskWorktree> | null }) {
   // Every GitHub task is open, so its status says nothing.
   const status = task.tracker !== 'github' ? task.status : null
   const worktree = worktrees?.[task.key] ?? null
   const isStarting = worktree === null && read(starting)[task.key] === true
-  const isRunningHere = worktree === null && !isStarting && read(runningHere)[cardKey(projectId, task.key)] === true
+  const isRunningHere = !isStarting && read(runningHere)[cardKey(projectId, task.key)] === true
   const error = read(taskErrors)[task.key]
   const assignees = assigneeLine(task)
   const agent = worktree ? agentLine(worktree, read(agentStarting)[task.key] === projectId) : null
@@ -3023,7 +3024,7 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
           {agent}
         </Text>
       ) : null}
-      {worktree ? null : isStarting ? (
+      {isStarting ? (
         <Spinner label={`Starting ${task.key}`} />
       ) : isRunningHere ? (
         <Spinner label={`Running ${task.key} here`} />
@@ -3037,22 +3038,24 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
               icon="terminal"
               variant="outline"
               label={`Run ${task.key} here`}
-              tooltip="Run here, in the selected worktree"
+              tooltip={worktree ? `Run in ${worktree.name}` : 'Run here, in the selected worktree'}
               disabled={worktrees === null}
-              onPress={() => void runTaskHere(task)}
+              onPress={() => void runTaskHere(task, worktree?.worktreeId ?? null)}
             />
           </Box>
-          <Box shrink={false}>
-            <IconButton
-              key={`start:${task.key}`}
-              icon="play"
-              variant="outline"
-              label={`Start ${task.key}`}
-              tooltip="Start in a new worktree"
-              disabled={worktrees === null}
-              onPress={() => void startTask(task)}
-            />
-          </Box>
+          {worktree ? null : (
+            <Box shrink={false}>
+              <IconButton
+                key={`start:${task.key}`}
+                icon="play"
+                variant="outline"
+                label={`Start ${task.key}`}
+                tooltip="Start in a new worktree"
+                disabled={worktrees === null}
+                onPress={() => void startTask(task)}
+              />
+            </Box>
+          )}
         </Box>
       )}
       {isStarting ? (
@@ -3069,8 +3072,8 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
   )
 }
 
-/** The card's template `Select`, filling the Start row before the agent `Select`, Run here and
- *  Start; only when the project has two or more templates. */
+/** The card's template `Select`, filling the launch row before the agent `Select`, Run here and,
+ *  until the task is started, Start; only when the project has two or more templates. */
 function CardTemplate({ task, projectId }: { task: Task; projectId: string }) {
   const shown = read(shownSettings)
   if (shown?.projectId !== projectId || shown.templates.length < 2) return null
