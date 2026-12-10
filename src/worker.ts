@@ -271,7 +271,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       if (!prompt.ok) return prompt
       const args = worktreeCreateArgs({ projectId, name, branch, task, agent: agent.agent, prompt: prompt.prompt })
       creating.set(id, { projectId, taskKey: task.key })
-      void createAndPostEnd(id, args, { projectId, taskKey: task.key, agent: agent.agent })
+      void createAndPostEnd(id, args, { projectId, taskKey: task.key })
       return { ok: true, underWay: true }
     } catch (error) {
       return { ok: false, message: messageOf(error) }

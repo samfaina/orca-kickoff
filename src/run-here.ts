@@ -2,7 +2,7 @@
 // answers. Pure; the worker reads Orca and runs the launch.
 import type { AgentResolution } from './agent'
 import { agentLaunchArgs, findTaskWorktrees, type OrcaWorktree, type OrcaWorktreeStatus } from './orca'
-import { RUN_HERE_NEEDS_AGENT, type ProjectRef, type PromptTemplate, type Task, type TrackerKeys } from './protocol'
+import type { ProjectRef, PromptTemplate, Task, TrackerKeys } from './protocol'
 import { buildPrompt, TEMPLATE_GONE } from './template'
 
 export type RunHere = {
@@ -21,7 +21,7 @@ export type RunHere = {
 
 /** The `orca agent launch` of a Run here of `task` in the active worktree, or why there is none: no
  *  worktree is active, it belongs to another project than `projectId`, the task already has a task
- *  worktree, the agent doesn't resolve or is none, the template is gone, or the prompt is over the
+ *  worktree, the agent doesn't resolve, the template is gone, or the prompt is over the
  *  limit. The worktree is checked first: with none active, the agents can't be read either. `{{branch}}`
  *  is the active worktree's current branch, only as text. */
 export function runHereLaunch({ projectId, task, projects, worktrees, statuses, agent, template, keys }: RunHere): { ok: true; args: string[] } | { ok: false; message: string } {
@@ -36,7 +36,6 @@ export function runHereLaunch({ projectId, task, projects, worktrees, statuses, 
   const started = findTaskWorktrees(task.tracker, projectId, worktrees, statuses)[task.key]
   if (started) return { ok: false, message: `${task.key} already has a task worktree, ${started.name}. Reload the tasks.` }
   if (!agent.ok) return agent
-  if (agent.agent === null) return { ok: false, message: RUN_HERE_NEEDS_AGENT }
   if (!template) return { ok: false, message: TEMPLATE_GONE }
   const prompt = buildPrompt(template.text, task, project, active.branch, keys)
   if (!prompt.ok) return prompt

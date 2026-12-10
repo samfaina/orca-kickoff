@@ -158,22 +158,23 @@ export type WorktreeCreate = {
   /** The git branch, which Orca uses verbatim; null: Orca names it from `name`. */
   branch: string | null
   task: Pick<Task, 'tracker' | 'key' | 'url'>
-  /** null: no agent, so no prompt either. */
-  agent: string | null
+  /** Every Start launches an agent, with the prompt. */
+  agent: string
   prompt: string
 }
 
 /** `orca worktree create` for a task, linked with `--issue <n>` on GitHub or `--reference <url>`
  *  on Jira and Linear (the full URL, so Orca needs no Jira connection to resolve it, and a bare
  *  Linear identifier would read as a Jira key), with `--branch` when the
- *  branch template of the branch settings the project uses gives one. */
+ *  branch template of the branch settings the project uses gives one, and always the agent and
+ *  its prompt. */
 export function worktreeCreateArgs({ projectId, name, branch, task, agent, prompt }: WorktreeCreate): string[] {
   const args = ['worktree', 'create', '--project', projectId, '--name', name]
   if (branch !== null) args.push('--branch', branch)
   args.push('--no-parent', '--json')
   if (task.tracker === 'github') args.push('--issue', githubIssueNumber(task.key))
   else args.push('--reference', task.url)
-  if (agent !== null) args.push('--agent', agent, '--prompt', prompt)
+  args.push('--agent', agent, '--prompt', prompt)
   return args
 }
 

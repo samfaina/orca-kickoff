@@ -50,6 +50,13 @@ test('unexpected fields of a project are dropped and the rest is kept', () => {
 /** The project read from `project` as stored. */
 const readProject = (project: unknown) => projectSettings(readSettings({ version: 1, projects: { [web.id]: project } }), web.id)
 
+test('a project stored with the agent "none", from when there was "No agent", reads as Orca default, and saving writes no "none"', () => {
+  const read = readProject({ providers: {}, agent: 'none' })
+  assert.deepEqual(read, { providers: {} })
+  const saved = JSON.parse(JSON.stringify(withProjectChanges({ version: 1, projects: { [web.id]: read } }, web.id, { defaultTemplateId: 't-ship' })))
+  assert.deepEqual(saved.projects[web.id], { providers: {}, defaultTemplateId: 't-ship' })
+})
+
 /** The one filter that settings stored before filters read as. */
 const tasksFilter = (queries: string[]) => ({ jira: [{ id: 'tasks', name: 'Tasks', queries }] })
 
@@ -301,7 +308,7 @@ test("project changes keep the other projects, fields and providers' configurati
       [notes.id]: { providers: {}, templates: [{ id: 'default', name: 'Default', text: '' }] }
     }
   })
-  assert.deepEqual(withProjectChanges(readSettings(null), 'repo:new', { agent: 'none' }).projects['repo:new'], { providers: {}, agent: 'none' })
+  assert.deepEqual(withProjectChanges(readSettings(null), 'repo:new', { agent: 'codex' }).projects['repo:new'], { providers: {}, agent: 'codex' })
 })
 
 /** The templates and default template of a project read from these stored settings, with no global
@@ -460,7 +467,7 @@ test('global changes keep every project, and project changes keep the global tem
   const review = { id: 't-review', name: 'Review', text: '' }
   const settings = { version: 1 as const, projects: { [web.id]: { providers: {}, agent: 'codex' } }, global: { templates: [review] } }
   assert.deepEqual(withGlobalChanges(settings, { templates: [] }), { version: 1, projects: { [web.id]: { providers: {}, agent: 'codex' } }, global: { templates: [] } })
-  assert.deepEqual(withProjectChanges(settings, web.id, { agent: 'none' }).global, { templates: [review] })
+  assert.deepEqual(withProjectChanges(settings, web.id, { agent: 'orca-default' }).global, { templates: [review] })
   assert.deepEqual(withGlobalChanges(readSettings(null), { templates: [review] }), { version: 1, projects: {}, global: { templates: [review] } })
 })
 

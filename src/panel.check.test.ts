@@ -61,11 +61,11 @@ test('needs-config opens Project settings with a tracker to choose', async () =>
   assert.equal(shown.valueOf({ label: 'Tracker' }), ':none')
 })
 
-test('available-agents opens Project settings with Codex chosen among Orca default named after Claude, the three available agents, and No agent', async () => {
+test('available-agents opens Project settings with Codex chosen among Orca default named after Claude, and the three available agents', async () => {
   const shown = await render('available-agents')
   assert.ok(shown.find({ type: 'Heading', text: 'Project settings' }))
   const options = shown.find({ type: 'Select', label: 'Agent' })?.props.options as { label: string }[]
-  assert.deepEqual(options.map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Codex', 'GitHub Copilot', 'No agent'])
+  assert.deepEqual(options.map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Codex', 'GitHub Copilot'])
   assert.equal(shown.valueOf({ type: 'Select', label: 'Agent' }), 'codex')
   assert.equal(shown.find({ type: 'Text', text: "Couldn't read Orca's agents." }), null)
 })
@@ -130,16 +130,18 @@ test('run-here shows Run here and Start on every card, both outline with no tone
   assert.equal(shown.find({ type: 'Switch', label: 'New worktree' }), null)
 })
 
-test('card-agent offers each card the agent Select on None with only Start; a card set to Codex offers Run here, and Project settings keep No agent', async () => {
+test('card-agent offers each card the agent Select on Codex, with no None, and Run here; a card set to Claude keeps it, and Project settings keep Codex', async () => {
   const shown = await render('card-agent')
   const options = shown.find({ type: 'Select', label: 'Agent for #41' })?.props.options as { label: string }[]
-  assert.deepEqual(options.map((option) => option.label), ['Default', 'Claude', 'Codex', 'GitHub Copilot', 'None'])
-  assert.deepEqual(shown.findAll({ type: 'Select', label: /^Agent for #/ }).map((select) => select.props.value), ['none', 'none', 'none'])
-  assert.deepEqual(shown.findAll({ role: 'button', label: /^Run #\d+ here$/ }), [])
-  await shown.select({ type: 'Select', label: 'Agent for #41' }, 'codex')
-  assert.deepEqual(shown.findAll({ role: 'button', label: /^Run #\d+ here$/ }).map((button) => button.label), ['Run #41 here'])
+  assert.deepEqual(options.map((option) => option.label), ['Default', 'Claude', 'Codex', 'GitHub Copilot'])
+  assert.deepEqual(shown.findAll({ type: 'Select', label: /^Agent for #/ }).map((select) => select.props.value), ['codex', 'codex', 'codex'])
+  const runs = () => shown.findAll({ role: 'button', label: /^Run #\d+ here$/ }).map((button) => button.label)
+  assert.equal(runs().length, 3)
+  await shown.select({ type: 'Select', label: 'Agent for #41' }, 'claude')
+  assert.equal(runs().length, 3)
+  assert.ok(runs().includes('Run #41 here'))
   await shown.press({ type: 'IconButton', label: 'Project settings' })
-  assert.equal(shown.valueOf({ type: 'Select', label: 'Agent' }), 'none')
+  assert.equal(shown.valueOf({ type: 'Select', label: 'Agent' }), 'codex')
   assert.deepEqual(shown.errors, [])
   assert.deepEqual(shown.warnings, [])
 })

@@ -1133,9 +1133,9 @@ const stored = (project: Record<string, JsonValue>) => ({ settings: { version: 1
 const twoTemplates = stored({ templates: [implement, triage], defaultTemplateId: 't-triage' })
 
 test("Project settings show the project's stored agent and default template", async () => {
-  const { view } = await showWith({ 'tasks.load': ready([task('#42')]) }, { settings: { ...twoTemplates.settings, projects: { 'github:acme/web': { ...twoTemplates.settings.projects['github:acme/web'], agent: 'none' } } } })
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]) }, { settings: { ...twoTemplates.settings, projects: { 'github:acme/web': { ...twoTemplates.settings.projects['github:acme/web'], agent: 'codex' } } } })
   await view.press(gear)
-  assert.equal(view.valueOf({ type: 'Select', label: 'Agent' }), 'none')
+  assert.equal(view.valueOf({ type: 'Select', label: 'Agent' }), 'codex')
   assert.equal(view.valueOf({ type: 'Select', label: 'Default template' }), 't-triage')
   assert.deepEqual(optionLabels(view, 'Default template'), ['Implement', 'Triage'])
 })
@@ -1154,17 +1154,26 @@ function agentOptions(view: TestPanel): { value: string; label: string }[] {
 
 const agentsNote = { type: 'Text', text: "Couldn't read Orca's agents." }
 
-test("Project settings' Agent offers Orca default named after Orca's default agent, each available agent by name, then No agent", async () => {
+test("Project settings' Agent offers Orca default named after Orca's default agent and each available agent by name, and no \"No agent\"", async () => {
   const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('codex') })
   await view.press(gear)
   assert.deepEqual(agentOptions(view), [
     { value: 'orca-default', label: 'Orca default (Codex)' },
     { value: 'claude', label: 'Claude' },
     { value: 'codex', label: 'Codex' },
-    { value: 'gemini', label: 'Gemini' },
-    { value: 'none', label: 'No agent' }
+    { value: 'gemini', label: 'Gemini' }
   ])
   assert.equal(view.find(agentsNote), null)
+})
+
+test('a project stored with the old "No agent" shows Orca default, and its next save writes no "none"', async () => {
+  const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents() }, stored({ ...twoTemplates.settings.projects['github:acme/web'], agent: 'none' }))
+  await view.press(gear)
+  assert.equal(view.valueOf(agentSelect), 'orca-default')
+  assert.ok(!agentOptions(view).some((option) => option.value === 'none'))
+  await view.select({ type: 'Select', label: 'Default template' }, 't-impl')
+  await wait(800)
+  assert.deepEqual(storedProject(host), { providers: {}, templates: [implement, triage], defaultTemplateId: 't-impl' })
 })
 
 test('with no agent marked default, Orca default says it is not set', async () => {
@@ -1178,18 +1187,17 @@ test("a stored agent that isn't available stays chosen, marked not available, an
   const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents() }, stored({ agent: 'opencode' }))
   await view.press(gear)
   assert.equal(view.valueOf(agentSelect), 'opencode')
-  assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Codex', 'Gemini', 'No agent', 'opencode (not available)'])
+  assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Codex', 'Gemini', 'opencode (not available)'])
   await wait(800)
   assert.deepEqual(storedProject(host), { providers: {}, agent: 'opencode' })
 })
 
-test("when Orca's agents can't be read, Agent offers only Orca default, No agent and the stored choice, with a note", async () => {
+test("when Orca's agents can't be read, Agent offers only Orca default and the stored choice, with a note", async () => {
   const failed = { kind: 'error', message: 'orca failed: Unknown command.' } as const
   const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': failed }, stored({ agent: 'codex' }))
   await view.press(gear)
   assert.deepEqual(agentOptions(view), [
     { value: 'orca-default', label: 'Orca default' },
-    { value: 'none', label: 'No agent' },
     { value: 'codex', label: 'codex' }
   ])
   assert.equal(view.valueOf(agentSelect), 'codex')
@@ -1203,7 +1211,7 @@ test("when Orca's agents can't be read, Agent offers only Orca default, No agent
     }
   })
   await silent.view.press(gear)
-  assert.deepEqual(agentOptions(silent.view).map((option) => option.label), ['Orca default', 'No agent'])
+  assert.deepEqual(agentOptions(silent.view).map((option) => option.label), ['Orca default'])
   assert.ok(silent.view.find(agentsNote))
 })
 
@@ -1215,7 +1223,7 @@ test("Orca's agents are read again each time Project settings opens and on Reloa
   answer = availableAgents('claude', ['claude', 'gemini'])
   await view.press(gear)
   assert.equal(asked, before + 1)
-  assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Gemini', 'No agent'])
+  assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Gemini'])
   await view.press(done)
   await view.press(gear)
   assert.equal(asked, before + 2)
@@ -1224,7 +1232,7 @@ test("Orca's agents are read again each time Project settings opens and on Reloa
   await view.press({ type: 'IconButton', label: 'Reload tasks' })
   assert.equal(asked, before + 3)
   await view.press(gear)
-  assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (not set)', 'Gemini', 'No agent'])
+  assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (not set)', 'Gemini'])
 })
 
 test('a project with a template stored before several templates shows it as "Default", unchanged', async () => {
@@ -1260,10 +1268,10 @@ test('a pending change is saved before a Start', async () => {
     twoTemplates
   )
   await view.press(gear)
-  await view.select({ type: 'Select', label: 'Agent' }, 'none')
+  await view.select({ type: 'Select', label: 'Agent' }, 'codex')
   await view.press(done)
   await view.press({ testId: 'start:#42' })
-  assert.deepEqual(seen, { providers: {}, templates: [implement, triage], defaultTemplateId: 't-triage', agent: 'none' })
+  assert.deepEqual(seen, { providers: {}, templates: [implement, triage], defaultTemplateId: 't-triage', agent: 'codex' })
 })
 
 test('Start starts the task, then shows its worktree and agent, keeping the loaded tasks', async () => {
@@ -1349,8 +1357,7 @@ test("with two or more available agents, the card offers an agent Select with sh
     { value: 'orca-default', label: 'Default' },
     { value: 'claude', label: 'Claude' },
     { value: 'codex', label: 'Codex' },
-    { value: 'gemini', label: 'Gemini' },
-    { value: 'none', label: 'None' }
+    { value: 'gemini', label: 'Gemini' }
   ])
   assert.equal(view.valueOf(cardAgent('#42')), 'gemini')
   assertProps(view.find(cardAgent('#42'))!, { labelHidden: true })
@@ -1358,7 +1365,7 @@ test("with two or more available agents, the card offers an agent Select with sh
 
   const unset = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('claude', ['claude', 'codex']) })
   assert.equal(unset.view.valueOf(cardAgent('#42')), 'orca-default')
-  assert.deepEqual(optionLabels(unset.view, 'Agent for #42'), ['Default', 'Claude', 'Codex', 'None'])
+  assert.deepEqual(optionLabels(unset.view, 'Agent for #42'), ['Default', 'Claude', 'Codex'])
 })
 
 test("with fewer than two available agents, or when Orca's agents can't be read, the card offers no agent Select", async () => {
@@ -1384,7 +1391,7 @@ test("a project agent that isn't available gives the card's Select an option lab
     { 'tasks.load': ready([task('#42')]), 'task.start': (input) => (starts.push(input), { ok: true, underWay: true }) },
     stored({ agent: 'opencode' })
   )
-  assert.deepEqual(optionLabels(view, 'Agent for #42'), ['Default', 'Claude', 'Codex', 'Gemini', 'None', 'opencode'])
+  assert.deepEqual(optionLabels(view, 'Agent for #42'), ['Default', 'Claude', 'Codex', 'Gemini', 'opencode'])
   assert.equal(view.valueOf(cardAgent('#42')), 'opencode')
   await view.select(cardAgent('#42'), 'codex')
   assert.equal(view.valueOf(cardAgent('#42')), 'codex')
@@ -1447,26 +1454,16 @@ test("the card's agent stays after a Run here, and falls back to the project's a
   assert.equal(again.view.valueOf(cardAgent('#42')), 'claude')
 })
 
-test('Run here follows the agent chosen on the card: "None" removes it, and an agent in a project set to No agent offers it', async () => {
-  const offered = await showWith({ 'tasks.load': ready([task('#42'), task('#7')]) })
-  await offered.view.select(cardAgent('#42'), 'none')
-  assert.equal(offered.view.find(runHereButton('#42')), null)
-  assert.ok(offered.view.find(startButton('#42')))
-  assert.ok(offered.view.find(runHereButton('#7')))
-  await offered.view.select(cardAgent('#42'), 'codex')
-  assert.ok(offered.view.find(runHereButton('#42')))
-  await offered.view.unmount()
-
+test('every card that offers Start offers Run here, whatever agent is chosen on it, also in a project stored with the old "No agent"', async () => {
   const runs: { agent?: string }[] = []
   const { view } = await showWith(
     { 'tasks.load': ready([task('#42'), task('#7')]), 'task.runHere': (input) => (runs.push(input), { ok: true }) },
     stored({ agent: 'none' })
   )
-  assert.equal(view.valueOf(cardAgent('#42')), 'none')
-  assert.equal(view.find(runHereButton('#42')), null)
+  assert.equal(view.valueOf(cardAgent('#42')), 'orca-default')
+  assert.ok(view.find(runHereButton('#42')) && view.find(runHereButton('#7')))
   await view.select(cardAgent('#42'), 'codex')
-  assert.ok(view.find(runHereButton('#42')))
-  assert.equal(view.find(runHereButton('#7')), null)
+  assert.ok(view.find(runHereButton('#42')) && view.find(runHereButton('#7')))
   await view.press(runHereButton('#42'))
   assert.deepEqual(runs.map((run) => run.agent), ['codex'])
 })
@@ -1639,22 +1636,6 @@ test("a Run here the worker doesn't answer says so on the card", async () => {
   )
   await view.press(runHereButton('#42'))
   assert.ok(view.find({ type: 'Text', text: "Kickoff's worker didn't answer (timeout). Look in Orca whether an agent started for #42." }))
-})
-
-test('with the agent choice "No agent", a card has no Run here, only Start, outline, and no note', async () => {
-  const starts: unknown[] = []
-  const { view } = await showWith(
-    { 'tasks.load': ready([task('#42')]), 'task.start': (input) => (starts.push(input), { ok: true, underWay: true }) },
-    stored({ templates: [ship], defaultTemplateId: 't-ship', agent: 'none' })
-  )
-  assert.equal(view.find(runHereButton('#42')), null)
-  assertProps(view.find(startButton('#42'))!, { icon: 'play', variant: 'outline', tone: undefined })
-  const [, startRow, ...rest] = elementsIn(cardOf(view, '#42'))
-  assert.deepEqual(nodesIn(startRow, (node) => node.type === 'IconButton').map((node) => node.key), ['start:#42'])
-  assert.deepEqual(rest, [])
-  assert.equal(view.find({ type: 'Text', text: /needs an agent/ }), null)
-  await view.press(startButton('#42'))
-  assert.deepEqual(starts, [{ projectId: 'github:acme/web', task: task('#42'), templateId: 't-ship', agent: 'none' }])
 })
 
 test("a started task's card has neither Start nor Run here", async () => {
@@ -2991,7 +2972,7 @@ test('a panel opened while the worker reports a Start under way shows its spinne
   assert.ok(view.find({ testId: 'start:#7' }))
 
   worktrees = { '#42': started }
-  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: true })
+  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
   assert.ok(view.find({ type: 'Link', text: 'issue-42-add-dark-mode' }))
   assert.equal(view.find({ type: 'Spinner', label: 'Starting #42' }), null)
 })
@@ -3028,7 +3009,7 @@ test("a Start's successful end clears the spinner and shows the worktree", async
   })
   await view.press({ testId: 'start:#42' })
   worktrees = { '#42': started }
-  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: true })
+  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
   assert.equal(view.find({ type: 'Spinner', label: 'Starting #42' }), null)
   assert.equal(view.find({ type: 'Text', text: CAN_TAKE_A_MINUTE }), null)
   assert.ok(view.find({ type: 'Link', text: 'issue-42-add-dark-mode' }))
@@ -3042,7 +3023,7 @@ test("a Start's failed end clears the spinner and shows its message, unless the 
     'worktrees.load': () => ({ kind: 'ready', worktrees })
   })
   await view.press({ testId: 'start:#42' })
-  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: null, ok: false, message: 'orca failed: Pick a different worktree name' })
+  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: false, message: 'orca failed: Pick a different worktree name' })
   assert.equal(view.find({ type: 'Spinner', label: 'Starting #42' }), null)
   assert.ok(view.find({ type: 'Text', text: 'orca failed: Pick a different worktree name' }))
   assert.ok(view.find({ testId: 'start:#42' }))
@@ -3050,7 +3031,7 @@ test("a Start's failed end clears the spinner and shows its message, unless the 
   // A timed-out create that Orca finished anyway.
   await view.press({ testId: 'start:#7' })
   worktrees = { '#7': { worktreeId: 'r1::/src/web-7', name: 'issue-7-task-7', agent: null } }
-  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#7', agent: null, ok: false, message: "Orca didn't finish creating the worktree for #7 in time" })
+  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#7', ok: false, message: "Orca didn't finish creating the worktree for #7 in time" })
   assert.ok(view.find({ type: 'Link', text: 'issue-7-task-7' }))
   assert.equal(view.find({ type: 'Text', text: /didn't finish/ }), null)
 })
@@ -3145,7 +3126,7 @@ test('after a Start with an agent, the card says the agent is starting until Orc
     await view.press({ testId: 'start:#42' })
     // Orca hasn't detected the new agent yet when the create ends.
     worktrees = { '#42': { ...started, agent: null } }
-    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: true })
+    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
     assert.ok(view.find({ type: 'Link', text: 'issue-42-add-dark-mode' }))
     assert.ok(view.find({ type: 'Text', text: 'Agent starting…' }))
 
@@ -3181,7 +3162,7 @@ test('after a Start with an agent, no card shows the new worktree without an age
     // Orca hasn't detected the new agent yet when the create ends, and it switches to the new
     // worktree while the Start reads the worktrees again, so the list loads again meanwhile.
     created = true
-    const ended = view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: true })
+    const ended = view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
     const switched = view.emit('workspace.changed', { context: { branch: 'issue-42-add-dark-mode', displayName: 'web', terminals: [] } })
     const rerenders = await drawnWhileHeld(view, { type: 'Link', text: 'issue-42-add-dark-mode' })
     const startingWhileRead = view.find({ type: 'Text', text: 'Agent starting…' })
@@ -3203,7 +3184,7 @@ test('after a Start with an agent that Orca already reports, the card shows it a
     })
     await view.press({ testId: 'start:#42' })
     worktrees = { '#42': started }
-    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: true })
+    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
     assert.ok(view.find({ type: 'Text', text: 'Agent: claude' }))
     assert.equal(view.find({ type: 'Text', text: 'Agent starting…' }), null)
     assert.equal(pending(), 0)
@@ -3218,7 +3199,7 @@ test('after a Start with an agent that left no worktree, the card shows its erro
       'worktrees.load': { kind: 'ready', worktrees: {} }
     })
     await view.press({ testId: 'start:#42' })
-    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: false, message: 'Orca could not create the worktree.' })
+    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: false, message: 'Orca could not create the worktree.' })
     assert.ok(view.find({ type: 'Text', text: 'Orca could not create the worktree.' }))
     assert.ok(view.find({ testId: 'start:#42' }))
     assert.equal(view.find({ type: 'Text', text: 'Agent starting…' }), null)
@@ -3234,7 +3215,7 @@ test("after a Start with an agent whose worktree Orca doesn't list yet, the card
       'worktrees.load': { kind: 'ready', worktrees: {} }
     })
     await view.press({ testId: 'start:#42' })
-    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: true })
+    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
     assert.ok(view.find({ testId: 'start:#42' }))
     assert.equal(view.find({ type: 'Text', text: 'Agent starting…' }), null)
     assert.equal(pending(), 0)
@@ -3258,11 +3239,11 @@ test("an earlier Start's delayed load in another project doesn't end the agent s
       }
     })
     await view.press({ testId: 'start:#42' })
-    await view.post('start.ended', { projectId: web.id, taskKey: '#42', agent: 'claude', ok: true })
+    await view.post('start.ended', { projectId: web.id, taskKey: '#42', ok: true })
     project = api
     await view.emit('workspace.changed', { context: { branch: 'main', displayName: 'api', terminals: [] } })
     await view.press({ testId: 'start:#42' })
-    const ended = view.post('start.ended', { projectId: api.id, taskKey: '#42', agent: 'claude', ok: true })
+    const ended = view.post('start.ended', { projectId: api.id, taskKey: '#42', ok: true })
     for (let turns = 0; turns < 100 && !apiAsked; turns++) await turn()
     // The web Start's delayed load runs while the api Start reads the worktrees.
     const fired = fire(view)
@@ -3275,23 +3256,6 @@ test("an earlier Start's delayed load in another project doesn't end the agent s
   })
 })
 
-test('after a Start with "No agent", the card shows no agent line straight away', async () => {
-  await withTimeouts(AGENT_CHECK_MS, async ({ pending }) => {
-    let worktrees = {}
-    const { view } = await showWith({
-      'tasks.load': ready([task('#42')]),
-      'task.start': { ok: true, underWay: true },
-      'worktrees.load': () => ({ kind: 'ready', worktrees })
-    })
-    await view.press({ testId: 'start:#42' })
-    worktrees = { '#42': { ...started, agent: null } }
-    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: null, ok: true })
-    assert.equal(agentShown(view, '#42'), null)
-    assert.equal(view.find({ type: 'Text', text: 'Agent starting…' }), null)
-    assert.equal(pending(), 0)
-  })
-})
-
 /** The panel after a Start whose agent Orca doesn't report yet, and how often it read the worktrees. */
 async function startedWithoutAgentYet() {
   let reads = 0
@@ -3301,7 +3265,7 @@ async function startedWithoutAgentYet() {
     'worktrees.load': () => (reads++, { kind: 'ready', worktrees: { '#42': { ...started, agent: null } } })
   })
   await view.press({ testId: 'start:#42' })
-  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: true })
+  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
   return { view, reads: () => reads }
 }
 
@@ -3329,7 +3293,7 @@ test('once a reload reports the agent, the card shows what Orca reports from the
       'worktrees.load': { kind: 'ready', worktrees: { '#42': { ...started, agent: null } } }
     })
     await view.press({ testId: 'start:#42' })
-    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: true })
+    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
     agent = 'claude'
     await view.press({ type: 'IconButton', label: 'Reload tasks' })
     assert.ok(view.find({ type: 'Text', text: 'Agent: claude' }))
@@ -3349,7 +3313,7 @@ test("a Start's agent shows as starting only in its own project", async () => {
       'worktrees.load': { kind: 'ready', worktrees: { '#42': { ...started, agent: null } } }
     })
     await view.press({ testId: 'start:#42' })
-    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: true })
+    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
     assert.ok(view.find({ type: 'Text', text: 'Agent starting…' }))
     project = api
     await view.emit('workspace.changed', { context: { branch: 'main', displayName: 'api', terminals: [] } })
@@ -3491,7 +3455,7 @@ test("a workspace event during a Start under way reads the worktrees but leaves 
     assert.ok(view.find({ type: 'Text', text: CAN_TAKE_A_MINUTE }))
     assert.equal(view.find({ type: 'Link', text: 'issue-42-add-dark-mode' }), null)
 
-    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: 'claude', ok: true })
+    await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
     assert.equal(view.find({ type: 'Spinner', label: 'Starting #42' }), null)
     assert.ok(view.find({ type: 'Link', text: 'issue-42-add-dark-mode' }))
     assert.ok(view.find({ type: 'Text', text: 'Agent starting…' }))
@@ -3560,7 +3524,7 @@ test("a workspace event's read that answers after a Start's own read doesn't und
     await view.emit('workspace.created', created)
     const fired = fire(view)
     await until(() => reads === 1, "read the worktrees for the event")
-    const ended = view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: null, ok: true })
+    const ended = view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
     await until(() => reads === 2, "read the worktrees for the Start's end")
     for (let turns = 0; turns < 5; turns++) await turn()
     first.release()
@@ -3584,7 +3548,7 @@ test("a workspace event's read while a Start reads its own end shows the new wor
       }
     })
     await view.press({ testId: 'start:#42' })
-    const ended = view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', agent: null, ok: true })
+    const ended = view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
     await until(() => reads === 1, "read the worktrees for the Start's end")
     const emitted = view.emit('workspace.created', created)
     await until(() => pending() === 1, 'waited to read the worktrees')

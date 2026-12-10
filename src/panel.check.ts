@@ -287,7 +287,7 @@ export default defineCheck({
   // Project settings opens by itself, with a tracker to choose.
   'needs-config': { requests: answers({ kind: 'needs-config', project: notes }) },
   // Project settings, open by itself, with Codex chosen as the agent among Orca default, named
-  // after Claude, the three agents Orca can start by name, and No agent.
+  // after Claude, and the three agents Orca can start by name.
   'available-agents': {
     storage: { settings: { version: 1, projects: { [notes.id]: { providers: {}, agent: 'codex' } } } },
     requests: answers({ kind: 'needs-config', project: notes })
@@ -333,9 +333,9 @@ export default defineCheck({
     },
     requests: answers(ready(web, 'github', githubTasks.slice(0, 3)))
   },
-  // A project set to No agent, with two templates: each card shows the template Select, the agent
-  // Select on None, and Start, with no Run here. A card set to another agent on its Select, such as
-  // Codex on #41, shows Run here too; Project settings keep No agent.
+  // A project set to Codex, with two templates: each card shows the template Select, the agent
+  // Select on Codex, Run here and Start. A card set to another agent on its Select, such as Claude
+  // on #41, keeps Run here; Project settings keep Codex.
   'card-agent': {
     storage: {
       settings: {
@@ -343,7 +343,7 @@ export default defineCheck({
         projects: {
           [web.id]: {
             providers: {},
-            agent: 'none',
+            agent: 'codex',
             templates: [
               { id: 'ship', name: 'Ship', text: '/ship-tickets {{task_key}}' },
               { id: 'fix', name: 'Fix', text: 'Fix {{task_key}}' }

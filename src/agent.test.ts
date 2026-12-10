@@ -50,9 +50,11 @@ const agents = (defaultId: string | null): AgentsResult => ({
 
 const unreadable: AgentsResult = { kind: 'error', message: 'orca failed: Orca is not running.' }
 
-test('"No agent" resolves to no agent, whatever the list says', () => {
-  assert.deepEqual(resolveAgent('none', agents('claude')), { ok: true, agent: null })
-  assert.deepEqual(resolveAgent('none', unreadable), { ok: true, agent: null })
+test('"none", the old "No agent", is no agent choice: like any agent Orca can\'t start, it fails with a message to choose another', () => {
+  assert.deepEqual(resolveAgent('none', agents('claude')), {
+    ok: false,
+    message: "none isn't available in Orca: choose another agent on the task's card or in Project settings."
+  })
 })
 
 test('"Orca default", also when unset, resolves to the agent marked default', () => {

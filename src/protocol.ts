@@ -67,7 +67,8 @@ export type Filter = {
 /** A value per tracker: each tracker has filters of its own. */
 export type ByTracker<T> = { [K in TrackerId]?: T }
 
-/** 'orca-default', 'none', or any other string as an Orca agent id. */
+/** 'orca-default', or any other string as an Orca agent id: every Start and Run here launches an
+ *  agent. */
 export type AgentChoice = string
 
 /** A named text with task variables that becomes the prompt of a Start or a Run here. */
@@ -230,7 +231,9 @@ function readProjectSettings(raw: Record<string, unknown>): ProjectSettings {
   }
   if (templates.length > 0) project.templates = templates
   if (typeof raw.defaultTemplateId === 'string') project.defaultTemplateId = raw.defaultTemplateId
-  if (typeof raw.agent === 'string' && raw.agent !== '') project.agent = raw.agent
+  // 'none' is the "No agent" of old settings: every Start and Run here launches an agent now, so it
+  // reads as unset, Orca default, and the next save drops it.
+  if (typeof raw.agent === 'string' && raw.agent !== '' && raw.agent !== 'none') project.agent = raw.agent
   // Settings stored before branch templates, or before global branch settings, have none of these,
   // and read the same.
   Object.assign(project, readBranchSettings(raw))
@@ -603,11 +606,6 @@ export type AgentsResult =
 
 export type ActionResult = { ok: true } | { ok: false; message: string }
 
-/** Why there is no Run here without an agent: the worker's refusal while the agent chosen for the
- *  task, on its card or as the project's agent choice, is "No agent". The panel doesn't offer Run
- *  here then, so only a request it didn't build gets it. */
-export const RUN_HERE_NEEDS_AGENT = "Run here needs an agent: choose one on the task's card or in Project settings."
-
 /** What a Start or a Run here of a task is asked with: the template chosen for it, and `agent`, the
  *  agent chosen on its card. Without `agent`, the worker launches the project's agent choice. */
 export type LaunchRequest = { projectId: string; task: Task; templateId: string; agent?: AgentChoice }
@@ -616,10 +614,9 @@ export type LaunchRequest = { projectId: string; task: Task; templateId: string;
  *  otherwise the task already has its worktree. */
 export type StartResult = { ok: true; underWay: boolean } | { ok: false; message: string }
 
-/** Posted when the `worktree create` of a Start under way ends. A timeout is a failure. `agent`
- *  is the agent the create passed, null for none: Orca reports it running only a few seconds
- *  after the create ends. */
-export type StartEnded = { projectId: string; taskKey: string; agent: string | null } & ActionResult
+/** Posted when the `worktree create` of a Start under way ends. A timeout is a failure. The create
+ *  always passed an agent, which Orca reports running only a few seconds after it ends. */
+export type StartEnded = { projectId: string; taskKey: string } & ActionResult
 
 declare module 'orca' {
   interface PluginRequests {
