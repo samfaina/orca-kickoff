@@ -20,8 +20,10 @@ export type OrcaWorktree = {
   projectId: string
   name: string
   isArchived: boolean
-  /** The project's main checkout (`isMainWorktree`). */
+  /** The project's main checkout (`isMainWorktree`): one per project host setup. */
   isMain: boolean
+  /** The project host setup the worktree is in (`projectHostSetupId`), null on a row without one. */
+  setupId: string | null
   /** GitHub issue numbers linked through `linkedIssue` or `linkedItems`. */
   githubIssues: number[]
   /** Jira keys linked through `linkedItems`, upper-cased. */
@@ -67,6 +69,7 @@ export function parseWorktrees(stdout: string): OrcaWorktree[] {
         name: nonEmpty(worktree.displayName) ? worktree.displayName : '',
         isArchived: worktree.isArchived === true,
         isMain: worktree.isMainWorktree === true,
+        setupId: nonEmpty(worktree.projectHostSetupId) ? worktree.projectHostSetupId : null,
         githubIssues,
         jiraKeys: items.flatMap((item) => (nonEmpty(item.jiraIdentifier) ? [item.jiraIdentifier.toUpperCase()] : [])),
         linearKeys: items.flatMap((item) => {
@@ -123,7 +126,7 @@ export function findActiveProject(
 
 /** Task keys mapped to the project's task worktrees: its non-archived worktrees linked to a task
  *  through Orca (ADR-0002), or, as a fallback, named after one. A linked worktree wins over one
- *  that only has the name. Each carries the agent running in it. */
+ *  that only has the name. Each carries the agent running in it and its project host setup. */
 export function findTaskWorktrees(
   tracker: TrackerId,
   projectId: string,
@@ -135,7 +138,7 @@ export function findTaskWorktrees(
   const add = (key: string, worktree: OrcaWorktree) => {
     if (found[key]) return
     const agent = statuses.find((row) => row.worktreeId === worktree.id)?.agent ?? null
-    found[key] = { worktreeId: worktree.id, name: worktree.name, agent }
+    found[key] = { worktreeId: worktree.id, name: worktree.name, agent, setup: setupOf(worktree) }
   }
   const linkedKeys: Record<TrackerId, (worktree: OrcaWorktree) => string[]> = {
     github: (worktree) => worktree.githubIssues.map((n) => `#${n}`),
@@ -152,8 +155,41 @@ export function findTaskWorktrees(
   return found
 }
 
+/** The key that tells the project host setups of worktrees apart, for their available agents: the
+ *  setup's id, or, on a row without one, a key of the worktree's own, so it shares no setup's list. */
+export function setupOf(worktree: Pick<OrcaWorktree, 'id' | 'setupId'>): string {
+  return worktree.setupId ?? `worktree:${worktree.id}`
+}
+
+/** Where a Start creates a task worktree of `project`, and the worktree its setup's agents are read
+ *  on: the project host setup of the worktree selected in Orca, when that is one of `project`'s,
+ *  else the project's only setup, the one of its main worktrees. Without one, why it creates
+ *  nothing: the person may have selected another project's worktree since the list loaded. */
+export function startSetup(
+  project: ProjectRef,
+  taskKey: string,
+  worktrees: OrcaWorktree[],
+  statuses: OrcaWorktreeStatus[]
+): { ok: true; worktreeId: string; setupId: string | null } | { ok: false; message: string } {
+  const activeId = findActiveWorktreeId(statuses)
+  const selected = worktrees.find((worktree) => worktree.id === activeId)
+  if (selected?.projectId === project.id) return { ok: true, worktreeId: selected.id, setupId: selected.setupId }
+  const mains = worktrees.filter((worktree) => worktree.projectId === project.id && worktree.isMain)
+  if (mains.length === 0) return { ok: false, message: `Orca lists no main worktree of ${project.name}.` }
+  if (new Set(mains.map(setupOf)).size > 1) {
+    return {
+      ok: false,
+      message: `The worktree selected in Orca isn't one of ${project.name}, which is set up in more than one place. Select a worktree of ${project.name} to start ${taskKey} in its place.`
+    }
+  }
+  return { ok: true, worktreeId: mains[0].id, setupId: mains[0].setupId }
+}
+
 export type WorktreeCreate = {
   projectId: string
+  /** The project host setup to create the worktree in, which Orca then takes in place of the
+   *  project; null: Orca picks one of the project's setups itself. */
+  setupId: string | null
   name: string
   /** The git branch, which Orca uses verbatim; null: Orca names it from `name`. */
   branch: string | null
@@ -163,13 +199,16 @@ export type WorktreeCreate = {
   prompt: string
 }
 
-/** `orca worktree create` for a task, linked with `--issue <n>` on GitHub or `--reference <url>`
+/** `orca worktree create` for a task, in the project host setup `setupId` when it has one, else in
+ *  the project, linked with `--issue <n>` on GitHub or `--reference <url>`
  *  on Jira and Linear (the full URL, so Orca needs no Jira connection to resolve it, and a bare
  *  Linear identifier would read as a Jira key), with `--branch` when the
  *  branch template of the branch settings the project uses gives one, and always the agent and
  *  its prompt. */
-export function worktreeCreateArgs({ projectId, name, branch, task, agent, prompt }: WorktreeCreate): string[] {
-  const args = ['worktree', 'create', '--project', projectId, '--name', name]
+export function worktreeCreateArgs({ projectId, setupId, name, branch, task, agent, prompt }: WorktreeCreate): string[] {
+  // With --project-host-setup, Orca ignores --project (docs/reference.md), so only one is passed.
+  const where = setupId !== null ? ['--project-host-setup', setupId] : ['--project', projectId]
+  const args = ['worktree', 'create', ...where, '--name', name]
   if (branch !== null) args.push('--branch', branch)
   args.push('--no-parent', '--json')
   if (task.tracker === 'github') args.push('--issue', githubIssueNumber(task.key))

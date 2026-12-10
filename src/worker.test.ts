@@ -322,7 +322,7 @@ test("when Orca fails, its real message is shown, or the last known project is u
 test('the task list carries task worktrees with their running agent', async () => {
   const { worker } = await start({
     ...ORCA_OK,
-    'orca worktree list': worktreesWith(started42),
+    'orca worktree list': worktreesWith({ ...started42, projectHostSetupId: 'setup-win' }),
     'orca worktree ps': wrap({
       worktrees: [
         { worktreeId: 'r1::/src/web', isActive: true, agents: [] },
@@ -333,7 +333,7 @@ test('the task list carries task worktrees with their running agent', async () =
   })
   const list = await worker.request('tasks.load', {})
   assert.ok(list.kind === 'ready')
-  assert.deepEqual(list.worktrees, { '#42': { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: 'claude' } })
+  assert.deepEqual(list.worktrees, { '#42': { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: 'claude', setup: 'setup-win' } })
 })
 
 test("project.active answers the active worktree's project id, or null with none active", async () => {
@@ -403,8 +403,8 @@ test("a project on Jira (Orca connection) lists the JQL's tasks, with task workt
   assert.equal(list.provider, 'jira-orca')
   assert.deepEqual(list.tasks.map((task) => task.key), ['WEB-12', 'WEB-13'])
   assert.deepEqual(list.worktrees, {
-    'WEB-12': { worktreeId: 'r1::/src/dark', name: 'dark-mode', agent: null },
-    'WEB-13': { worktreeId: 'r1::/src/login', name: 'web-13-arreglar-el-login', agent: null }
+    'WEB-12': { worktreeId: 'r1::/src/dark', name: 'dark-mode', agent: null, setup: 'worktree:r1::/src/dark' },
+    'WEB-13': { worktreeId: 'r1::/src/login', name: 'web-13-arreglar-el-login', agent: null, setup: 'worktree:r1::/src/login' }
   })
   const search = calls.find((call) => call.args[0] === 'jira')
   assert.deepEqual(search?.args, ['jira', 'search', 'project = WEB', '--limit', '100', '--json', '--site', 'site-2'])
@@ -1157,9 +1157,9 @@ test("a Linear project's task worktrees are those linked to a Linear issue, with
     { storage: linearSettings() }
   )
   const expected = {
-    'ENG-12': { worktreeId: 'r1::/src/dark', name: 'dark', agent: null },
-    'ENG-13': { worktreeId: 'r1::/src/login', name: 'login', agent: null },
-    'ENG-14': { worktreeId: 'r1::/src/eng-14', name: 'eng-14-fix-the-login', agent: null }
+    'ENG-12': { worktreeId: 'r1::/src/dark', name: 'dark', agent: null, setup: 'worktree:r1::/src/dark' },
+    'ENG-13': { worktreeId: 'r1::/src/login', name: 'login', agent: null, setup: 'worktree:r1::/src/login' },
+    'ENG-14': { worktreeId: 'r1::/src/eng-14', name: 'eng-14-fix-the-login', agent: null, setup: 'worktree:r1::/src/eng-14' }
   }
   assert.deepEqual(await worker.request('worktrees.load', { projectId: 'github:acme/web' }), { kind: 'ready', worktrees: expected })
   const list = await worker.request('tasks.load', {})
@@ -1344,7 +1344,7 @@ test('worktrees.load answers the task worktrees of a project', async () => {
   const { worker } = await start({ ...ORCA_OK, 'orca worktree list': worktreesWith(started42) })
   assert.deepEqual(await worker.request('worktrees.load', { projectId: 'github:acme/web' }), {
     kind: 'ready',
-    worktrees: { '#42': { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: null } }
+    worktrees: { '#42': { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: null, setup: 'worktree:r1::/src/web-42' } }
   })
 })
 
@@ -1467,17 +1467,69 @@ const agentChecks = (calls: Call[]) => calls.filter((call) => call.args[0] === '
 
 const withAgent = (agent: string) => ({ settings: { version: 1, projects: { 'github:acme/web': { providers: {}, agent } } } })
 
-test("agents.load answers the agents Orca can start on the active worktree's host, named by its id", async () => {
-  const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree ps': psWith('notes'), 'orca agent installed': installedAgents('codex') })
+/** Claude, Codex and Gemini, Claude marked default, as `installedAgents()` lists them. */
+const THREE_AGENTS = {
+  kind: 'ready',
+  agents: [
+    { id: 'claude', name: 'Claude', default: true },
+    { id: 'codex', name: 'Codex', default: false },
+    { id: 'gemini', name: 'Gemini', default: false }
+  ]
+} as const
+
+test("agents.load answers the agents of the selected worktree's project host setup, read once on it by its id", async () => {
+  const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree list': twoSetups(), 'orca worktree ps': psSelecting('r2::/src/notes'), 'orca agent installed': installedAgents('codex') })
   assert.deepEqual(await worker.request('agents.load', {}), {
     kind: 'ready',
-    agents: [
-      { id: 'claude', name: 'Claude', default: false },
-      { id: 'codex', name: 'Codex', default: true },
-      { id: 'gemini', name: 'Gemini', default: false }
-    ]
+    selected: 'setup-notes',
+    setups: {
+      'setup-notes': {
+        kind: 'ready',
+        agents: [
+          { id: 'claude', name: 'Claude', default: false },
+          { id: 'codex', name: 'Codex', default: true },
+          { id: 'gemini', name: 'Gemini', default: false }
+        ]
+      }
+    }
   })
   assert.deepEqual(agentChecks(calls), [['agent', 'installed', '--worktree', 'id:r2::/src/notes', '--json']])
+})
+
+const inWsl42 = { id: 'r9::/wsl/web-42', projectId: 'github:acme/web', hostId: 'local', projectHostSetupId: 'setup-wsl', displayName: 'issue-42', isArchived: false, linkedIssue: 42 }
+
+test("agents.load reads the agents of each setup the active project's task worktrees are in once, and those of the selected worktree's", async () => {
+  const inWsl7 = { id: 'r9::/wsl/web-7', projectId: 'github:acme/web', hostId: 'local', projectHostSetupId: 'setup-wsl', displayName: 'issue-7', isArchived: false, linkedIssue: 7 }
+  const inWindows8 = { id: 'r1::/src/web-8', projectId: 'github:acme/web', hostId: 'local', projectHostSetupId: 'setup-win', displayName: 'issue-8', isArchived: false, linkedIssue: 8 }
+  const { worker, calls } = await start({
+    ...ORCA_OK,
+    'orca worktree list': twoSetups(inWsl42, inWsl7, inWindows8),
+    'orca worktree ps': psSelecting('r1::/src/web'),
+    'orca agent installed': agentsBySetup
+  })
+  assert.deepEqual(await worker.request('agents.load', {}), {
+    kind: 'ready',
+    selected: 'setup-win',
+    setups: { 'setup-win': THREE_AGENTS, 'setup-wsl': { kind: 'ready', agents: [] } }
+  })
+  assert.deepEqual(agentChecks(calls), [
+    ['agent', 'installed', '--worktree', 'id:r1::/src/web', '--json'],
+    ['agent', 'installed', '--worktree', 'id:r9::/wsl/web-42', '--json']
+  ])
+})
+
+test("agents.load answers a setup whose agents can't be read as that setup's failure, keeping the others", async () => {
+  const { worker } = await start({
+    ...ORCA_OK,
+    'orca worktree list': twoSetups(inWsl42),
+    'orca worktree ps': psSelecting('r1::/src/web'),
+    'orca agent installed': (args) => (args.includes('id:r9::/wsl/web-42') ? 'Unknown command: agent installed' : installedAgents())
+  })
+  assert.deepEqual(await worker.request('agents.load', {}), {
+    kind: 'ready',
+    selected: 'setup-win',
+    setups: { 'setup-win': THREE_AGENTS, 'setup-wsl': { kind: 'error', message: "orca returned output Kickoff couldn't read. Update orca and try again." } }
+  })
 })
 
 test('with no worktree selected in Orca, agents.load answers an error that says so and reads no agents', async () => {
@@ -1489,14 +1541,21 @@ test('with no worktree selected in Orca, agents.load answers an error that says 
   assert.deepEqual(agentChecks(calls), [])
 })
 
-test('agents.load answers a failure as data: a failed command, or an older Orca without it', async () => {
+test("agents.load answers a failure as data: a setup's failed command, or an older Orca without it, and Orca not answering", async () => {
   const failed = await start({ ...ORCA_OK, 'orca agent installed': new CliError('orca failed: Orca is not running.') })
-  assert.deepEqual(await failed.worker.request('agents.load', {}), { kind: 'error', message: 'orca failed: Orca is not running.' })
+  assert.deepEqual(await failed.worker.request('agents.load', {}), {
+    kind: 'ready',
+    selected: 'worktree:r1::/src/web',
+    setups: { 'worktree:r1::/src/web': { kind: 'error', message: 'orca failed: Orca is not running.' } }
+  })
   const older = await start({ ...ORCA_OK, 'orca agent installed': 'Unknown command: agent installed' })
   assert.deepEqual(await older.worker.request('agents.load', {}), {
-    kind: 'error',
-    message: "orca returned output Kickoff couldn't read. Update orca and try again."
+    kind: 'ready',
+    selected: 'worktree:r1::/src/web',
+    setups: { 'worktree:r1::/src/web': { kind: 'error', message: "orca returned output Kickoff couldn't read. Update orca and try again." } }
   })
+  const noOrca = await start({ ...ORCA_OK, 'orca worktree list': new CliError('orca failed: Orca is not running.') })
+  assert.deepEqual(await noOrca.worker.request('agents.load', {}), { kind: 'error', message: 'orca failed: Orca is not running.' })
 })
 
 test("a Start with an agent passes it in place of the project's agent choice, and Project settings don't change", async () => {
@@ -1520,19 +1579,66 @@ test("a Start with an agent Orca can't start fails with #140's message, creating
   assert.equal(creates(calls).length, 0)
 })
 
-test("a Start checks the agent on the host of its project's main worktree, not the active one", async () => {
-  const otherWeb = { id: 'r1::/src/web-spike', projectId: 'github:acme/web', displayName: 'spike', isArchived: false, isMainWorktree: false, linkedIssue: null, linkedItems: [] }
-  const worktrees = wrap({
+/** The web project set up twice on one host, as a Windows checkout and a WSL clone: `worktree list`
+ *  with the main worktree of each setup, the notes project's, and these others. */
+const twoSetups = (...extra: object[]) =>
+  wrap({
     worktrees: [
-      otherWeb,
-      { id: 'r2::/src/notes', projectId: 'repo:r2', displayName: 'notes', isArchived: false, isMainWorktree: true, linkedIssue: null, linkedItems: [] },
-      { id: 'r1::/src/web', projectId: 'github:acme/web', displayName: 'web', isArchived: false, isMainWorktree: true, linkedIssue: null, linkedItems: [] }
+      { id: 'r1::/src/web', projectId: 'github:acme/web', hostId: 'local', projectHostSetupId: 'setup-win', displayName: 'web', isArchived: false, isMainWorktree: true, linkedIssue: null, linkedItems: [] },
+      { id: 'r9::/wsl/web', projectId: 'github:acme/web', hostId: 'local', projectHostSetupId: 'setup-wsl', displayName: 'web (WSL)', isArchived: false, isMainWorktree: true, linkedIssue: null, linkedItems: [] },
+      { id: 'r2::/src/notes', projectId: 'repo:r2', hostId: 'local', projectHostSetupId: 'setup-notes', displayName: 'notes', isArchived: false, isMainWorktree: true, linkedIssue: null, linkedItems: [] },
+      ...extra
     ]
   })
-  const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree list': worktrees, 'orca agent installed': installedAgents('gemini'), 'orca worktree create': CREATED })
-  assert.deepEqual(await worker.request('task.start', startWeb42), { ok: true, underWay: true })
-  assert.deepEqual(agentChecks(calls), [['agent', 'installed', '--worktree', 'id:r1::/src/web', '--json']])
-  assert.equal(flagValue(creates(calls)[0].args, '--agent'), 'gemini')
+
+/** `worktree ps` with the worktree `id` selected. */
+const psSelecting = (id: string) =>
+  wrap({
+    worktrees: ['r1::/src/web', 'r9::/wsl/web', 'r2::/src/notes'].map((worktreeId) => ({ worktreeId, isActive: worktreeId === id, branch: 'refs/heads/main', agents: [] }))
+  })
+
+/** `orca agent installed` answering `installedAgents` on the Windows setup's worktrees and none on the
+ *  WSL setup's, as the two setups of #192 did. */
+const agentsBySetup = (args: string[]) =>
+  args.some((arg) => arg.startsWith('id:r9::')) ? wrap({ agents: [] }) : installedAgents()
+
+test("a Start creates the worktree in the project host setup of the selected worktree, and checks the agent there", async () => {
+  const answers = { ...ORCA_OK, 'orca worktree list': twoSetups(), 'orca agent installed': agentsBySetup, 'orca worktree create': CREATED }
+  const wsl = await start({ ...answers, 'orca worktree ps': psSelecting('r9::/wsl/web') })
+  assert.deepEqual(await wsl.worker.request('task.start', { ...startWeb42, agent: 'claude' }), {
+    ok: false,
+    message: "claude isn't available in Orca: choose another agent on the task's card or in Project settings."
+  })
+  assert.deepEqual(agentChecks(wsl.calls), [['agent', 'installed', '--worktree', 'id:r9::/wsl/web', '--json']])
+  assert.equal(creates(wsl.calls).length, 0)
+
+  const windows = await start({ ...answers, 'orca worktree ps': psSelecting('r1::/src/web') })
+  assert.deepEqual(await windows.worker.request('task.start', { ...startWeb42, agent: 'claude' }), { ok: true, underWay: true })
+  assert.deepEqual(agentChecks(windows.calls), [['agent', 'installed', '--worktree', 'id:r1::/src/web', '--json']])
+  const args = creates(windows.calls)[0].args
+  assert.equal(flagValue(args, '--project-host-setup'), 'setup-win')
+  assert.ok(!args.includes('--project'))
+})
+
+test("with the selected worktree in another project, a Start uses the project's only setup, or launches nothing when it has several", async () => {
+  const one = await start({ ...ORCA_OK, 'orca worktree ps': psWith('notes'), 'orca agent installed': installedAgents('gemini'), 'orca worktree create': CREATED })
+  assert.deepEqual(await one.worker.request('task.start', startWeb42), { ok: true, underWay: true })
+  assert.deepEqual(agentChecks(one.calls), [['agent', 'installed', '--worktree', 'id:r1::/src/web', '--json']])
+  assert.equal(flagValue(creates(one.calls)[0].args, '--agent'), 'gemini')
+
+  const several = await start({
+    ...ORCA_OK,
+    'orca worktree list': twoSetups(),
+    'orca worktree ps': psSelecting('r2::/src/notes'),
+    'orca agent installed': agentsBySetup,
+    'orca worktree create': CREATED
+  })
+  assert.deepEqual(await several.worker.request('task.start', startWeb42), {
+    ok: false,
+    message: "The worktree selected in Orca isn't one of web, which is set up in more than one place. Select a worktree of web to start #42 in its place."
+  })
+  assert.deepEqual(agentChecks(several.calls), [])
+  assert.equal(creates(several.calls).length, 0)
 })
 
 test("a Start with an agent Orca can't start fails with a message naming it, creating nothing", async () => {

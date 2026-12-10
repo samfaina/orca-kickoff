@@ -92,6 +92,7 @@ import {
   type ActionResult,
   type AgentChoice,
   type AgentsResult,
+  type SetupAgentsResult,
   type AvailableAgent,
   type LaunchRequest,
   type ProjectChanges,
@@ -337,9 +338,10 @@ const linearChoices = atom<{ workspaceId: string; answers: Record<string, ShownL
  *  for Project settings' Workspace; kept while the choices of another workspace load. null until
  *  then. Their names are the Linear organisations': shown, never logged. */
 const linearWorkspaces = atom<LinearWorkspace[] | null>(null)
-/** The agents Orca can start on the active worktree's host, as last answered: asked on each load
- *  of the list and each time Project settings opens. null until the first answer. */
-const availableAgents = atom<AgentsResult | null>(null)
+/** The agents Orca can start in each project host setup the cards launch in, and in the selected
+ *  worktree's, as last answered: asked on each load of the list and each time Project settings
+ *  opens. null until the first answer. */
+const availableAgents = atom<SetupAgentsResult | null>(null)
 /** Rises with each `agents.load`, so an answer older than the last one asked is dropped. */
 let agentsAsked = 0
 /** Kickoff's version, for the line under Project settings: `unasked` until Project settings first
@@ -403,6 +405,20 @@ function chosenTemplateId(shown: ShownSettings, taskKey: string): string {
   return shown.templates.some((template) => template.id === chosen) ? chosen : shown.defaultTemplateId
 }
 
+/** The agents Orca can start in the selected worktree's project host setup, which Project settings'
+ *  Agent offers: null until read. */
+function selectedAgents(answer: SetupAgentsResult | null): AgentsResult | null {
+  return answer?.kind === 'ready' ? (answer.setups[answer.selected] ?? null) : answer
+}
+
+/** The agents Orca can start where a card's next Start or Run here launches: in the project host
+ *  setup of `worktree`, its task worktree, else in the selected worktree's, where a task that has
+ *  not been started launches. null when that setup's agents weren't read. */
+function launchAgents(answer: SetupAgentsResult | null, worktree: TaskWorktree | null): AgentsResult | null {
+  if (answer?.kind !== 'ready') return answer
+  return answer.setups[worktree?.setup ?? answer.selected] ?? null
+}
+
 /** The options of a card's agent `Select`, those of Project settings' Agent with labels short
  *  enough for 96 px: "Default", each available agent by name, and `projectAgent`, the
  *  project's agent choice, by its id when it isn't available. Null, and no `Select`, with fewer than
@@ -431,7 +447,8 @@ function agentChoiceOptions(
 }
 
 /** The agent a Start or a Run here of the task launches, given `available`, the agents Orca can
- *  start: the one chosen on its card while the card offers it, else the project's agent choice. */
+ *  start where it launches (`launchAgents`): the one chosen on its card while the card offers it,
+ *  else the project's agent choice. */
 function chosenAgent(shown: ShownSettings, taskKey: string, available: AgentsResult | null): AgentChoice {
   const chosen = read(cardAgents)[cardKey(shown.projectId, taskKey)]
   const offered = cardAgentOptions(available, shown.agent)?.some((option) => option.value === chosen) ?? false
@@ -1251,7 +1268,7 @@ function loadLinearSettingsChoices(): void {
  *  A worker that doesn't answer counts as agents that can't be read. */
 async function loadAgents(): Promise<void> {
   const mine = ++agentsAsked
-  let answer: AgentsResult
+  let answer: SetupAgentsResult
   try {
     answer = await plugin.request('agents.load', {})
   } catch (error) {
@@ -1584,9 +1601,11 @@ async function startTask(task: Task): Promise<void> {
 }
 
 /** What a Start or a Run here of the task asks the worker: what its card shows, the template and
- *  the agent chosen for it. */
-function launchOf(shown: ShownSettings, task: Task): LaunchRequest {
-  return { projectId: shown.projectId, task, templateId: chosenTemplateId(shown, task.key), agent: chosenAgent(shown, task.key, read(availableAgents)) }
+ *  the agent chosen for it, among those of the setup it launches in, the one of `worktree`, its task
+ *  worktree, if any. */
+function launchOf(shown: ShownSettings, task: Task, worktree: TaskWorktree | null): LaunchRequest {
+  const agent = chosenAgent(shown, task.key, launchAgents(read(availableAgents), worktree))
+  return { projectId: shown.projectId, task, templateId: chosenTemplateId(shown, task.key), agent }
 }
 
 /** Saves pending settings, then asks the worker to start the task with the template and agent
@@ -1600,18 +1619,18 @@ async function askStart(projectId: string, task: Task): Promise<StartResult> {
   try {
     const shown = await settingsShownFor(projectId)
     if (!shown.ok) return shown
-    return await plugin.request('task.start', launchOf(shown.settings, task), { timeoutMs: START_TIMEOUT_MS })
+    return await plugin.request('task.start', launchOf(shown.settings, task, null), { timeoutMs: START_TIMEOUT_MS })
   } catch (error) {
     return { ok: false, message: `Kickoff's worker didn't answer (${errorCode(error)}). Reload the tasks to see whether ${task.key} started.` }
   }
 }
 
-/** Runs the task here with its card's template, in `taskWorktreeId`, the task worktree its card
- *  shows, or, with none, in the worktree selected in Orca; or joins the Run here of the card still
+/** Runs the task here with its card's template, in `worktree`, the task worktree its card shows,
+ *  or, with none, in the worktree selected in Orca; or joins the Run here of the card still
  *  running, so two presses launch one agent. The card shows a spinner until the worker answers,
  *  then a failure's message. Kickoff keeps no record of it: a worktree the agent links to the task
  *  shows through the worktree refresh. */
-function runTaskHere(task: Task, taskWorktreeId: string | null): Promise<void> {
+function runTaskHere(task: Task, worktree: TaskWorktree | null): Promise<void> {
   const projectId = readyProjectId()
   if (!projectId) return Promise.resolve()
   const key = cardKey(projectId, task.key)
@@ -1619,7 +1638,7 @@ function runTaskHere(task: Task, taskWorktreeId: string | null): Promise<void> {
   if (running) return running
   update(runningHere, (keys): Record<string, true> => ({ ...keys, [key]: true as const }))
   setTaskError(task.key, null)
-  const run = askRunHere(projectId, task, taskWorktreeId).then((answer) => {
+  const run = askRunHere(projectId, task, worktree).then((answer) => {
     // A panel opened again since then has its own Run heres, which this one must not end.
     if (hereRuns.get(key) !== run) return
     hereRuns.delete(key)
@@ -1632,7 +1651,7 @@ function runTaskHere(task: Task, taskWorktreeId: string | null): Promise<void> {
 
 /** Saves pending settings, then asks the worker to run the task here with the template and agent
  *  chosen for it, where its card showed. A failed save asks the worker nothing. Never rejects. */
-async function askRunHere(projectId: string, task: Task, taskWorktreeId: string | null): Promise<ActionResult> {
+async function askRunHere(projectId: string, task: Task, worktree: TaskWorktree | null): Promise<ActionResult> {
   try {
     await settingsSave.saveNow()
   } catch (error) {
@@ -1641,7 +1660,8 @@ async function askRunHere(projectId: string, task: Task, taskWorktreeId: string 
   try {
     const shown = await settingsShownFor(projectId)
     if (!shown.ok) return shown
-    return await plugin.request('task.runHere', { ...launchOf(shown.settings, task), taskWorktreeId }, { timeoutMs: RUN_HERE_TIMEOUT_MS })
+    const taskWorktreeId = worktree?.worktreeId ?? null
+    return await plugin.request('task.runHere', { ...launchOf(shown.settings, task, worktree), taskWorktreeId }, { timeoutMs: RUN_HERE_TIMEOUT_MS })
   } catch (error) {
     return { ok: false, message: `Kickoff's worker didn't answer (${errorCode(error)}). Look in Orca whether an agent started for ${task.key}.` }
   }
@@ -2660,7 +2680,7 @@ function agentOptions(agents: AgentsResult | null, stored: string): AgentOption[
 /** The agent choice, and the default template with the button beside it that opens the Prompt
  *  templates view. */
 function StartFields({ shown }: { shown: ShownSettings }) {
-  const agents = read(availableAgents)
+  const agents = selectedAgents(read(availableAgents))
   return (
     <Stack gap="sm">
       <Select label="Agent" value={shown.agent} options={agentOptions(agents, shown.agent)} onChange={(agent) => changeSettings({ agent })} />
@@ -3031,7 +3051,7 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
       ) : (
         <Box direction="row" align="center" justify="end" gap="xs">
           <CardTemplate task={task} projectId={projectId} />
-          <CardAgent task={task} projectId={projectId} />
+          <CardAgent task={task} projectId={projectId} worktree={worktree} />
           <Box shrink={false}>
             <IconButton
               key={`run-here:${task.key}`}
@@ -3040,7 +3060,7 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
               label={`Run ${task.key} here`}
               tooltip={worktree ? `Run in ${worktree.name}` : 'Run here, in the selected worktree'}
               disabled={worktrees === null}
-              onPress={() => void runTaskHere(task, worktree?.worktreeId ?? null)}
+              onPress={() => void runTaskHere(task, worktree)}
             />
           </Box>
           {worktree ? null : (
@@ -3091,11 +3111,12 @@ function CardTemplate({ task, projectId }: { task: Task; projectId: string }) {
 }
 
 /** The card's agent `Select`, 96 px wide after the template `Select`, so that one keeps the space
- *  the buttons leave; only when the project has two or more available agents. A choice here is
- *  never written to Project settings. */
-function CardAgent({ task, projectId }: { task: Task; projectId: string }) {
+ *  the buttons leave; only when two or more agents are available where the card's next Start or Run
+ *  here launches: in the setup of `worktree`, its task worktree, else in the selected worktree's. A
+ *  choice here is never written to Project settings. */
+function CardAgent({ task, projectId, worktree }: { task: Task; projectId: string; worktree: TaskWorktree | null }) {
   const shown = read(shownSettings)
-  const agents = read(availableAgents)
+  const agents = launchAgents(read(availableAgents), worktree)
   const options = shown?.projectId === projectId ? cardAgentOptions(agents, shown.agent) : null
   if (shown === null || options === null) return null
   return (

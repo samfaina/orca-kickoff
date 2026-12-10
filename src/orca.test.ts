@@ -131,8 +131,8 @@ const taskPs = wrap({
 test('Jira task worktrees come from linkedItems, case-insensitive, or the name prefix, with their agent', () => {
   const worktrees = findTaskWorktrees('jira', 'git:example/web', parseWorktrees(taskWorktreeList), parseWorktreePs(taskPs))
   assert.deepEqual(worktrees, {
-    'WEB-12': { worktreeId: 'r1::/w/renamed', name: 'my dark mode', agent: 'claude' },
-    'WEB-7': { worktreeId: 'r1::/w/web-7-fix-login', name: 'web-7-fix-login', agent: null }
+    'WEB-12': { worktreeId: 'r1::/w/renamed', name: 'my dark mode', agent: 'claude', setup: 'worktree:r1::/w/renamed' },
+    'WEB-7': { worktreeId: 'r1::/w/web-7-fix-login', name: 'web-7-fix-login', agent: null, setup: 'worktree:r1::/w/web-7-fix-login' }
   })
 })
 
@@ -151,9 +151,9 @@ test("GitHub task worktrees count through linkedIssue or linkedItems, even renam
   })
   const worktrees = findTaskWorktrees('github', 'github:acme/web', parseWorktrees(list), [])
   assert.deepEqual(worktrees, {
-    '#42': { worktreeId: 'a', name: 'renamed one', agent: null },
-    '#7': { worktreeId: 'b', name: 'renamed two', agent: null },
-    '#5': { worktreeId: 'c', name: 'issue-5-by-hand', agent: null }
+    '#42': { worktreeId: 'a', name: 'renamed one', agent: null, setup: 'worktree:a' },
+    '#7': { worktreeId: 'b', name: 'renamed two', agent: null, setup: 'worktree:b' },
+    '#5': { worktreeId: 'c', name: 'issue-5-by-hand', agent: null, setup: 'worktree:c' }
   })
 })
 
@@ -171,7 +171,7 @@ const githubTask = { tracker: 'github' as const, key: '#42', url: 'https://githu
 const jiraTask = { tracker: 'jira' as const, key: 'WEB-12', url: 'https://example.atlassian.net/browse/WEB-12' }
 
 test('worktree create carries --issue on GitHub, never --reference', () => {
-  const args = worktreeCreateArgs({ projectId: 'github:acme/web', name: 'issue-42-add-dark-mode', branch: null, task: githubTask, agent: 'claude', prompt: 'Complete #42' })
+  const args = worktreeCreateArgs({ projectId: 'github:acme/web', setupId: null, name: 'issue-42-add-dark-mode', branch: null, task: githubTask, agent: 'claude', prompt: 'Complete #42' })
   assert.deepEqual(args, [
     'worktree', 'create', '--project', 'github:acme/web', '--name', 'issue-42-add-dark-mode', '--no-parent', '--json',
     '--issue', '42', '--agent', 'claude', '--prompt', 'Complete #42'
@@ -179,7 +179,7 @@ test('worktree create carries --issue on GitHub, never --reference', () => {
 })
 
 test('worktree create carries --reference <url> on Jira, never --issue', () => {
-  const args = worktreeCreateArgs({ projectId: 'git:example/web', name: 'web-12-add-dark-mode', branch: null, task: jiraTask, agent: 'codex', prompt: 'Go' })
+  const args = worktreeCreateArgs({ projectId: 'git:example/web', setupId: null, name: 'web-12-add-dark-mode', branch: null, task: jiraTask, agent: 'codex', prompt: 'Go' })
   assert.deepEqual(args, [
     'worktree', 'create', '--project', 'git:example/web', '--name', 'web-12-add-dark-mode', '--no-parent', '--json',
     '--reference', 'https://example.atlassian.net/browse/WEB-12', '--agent', 'codex', '--prompt', 'Go'
@@ -188,12 +188,20 @@ test('worktree create carries --reference <url> on Jira, never --issue', () => {
 })
 
 test('worktree create carries --branch after --name when a branch is given, and none without one', () => {
-  const args = worktreeCreateArgs({ projectId: 'git:example/web', name: 'web-12-add-dark-mode', branch: 'feature/WEB-12__add-dark-mode--AB', task: jiraTask, agent: 'codex', prompt: 'Go' })
+  const args = worktreeCreateArgs({ projectId: 'git:example/web', setupId: null, name: 'web-12-add-dark-mode', branch: 'feature/WEB-12__add-dark-mode--AB', task: jiraTask, agent: 'codex', prompt: 'Go' })
   assert.deepEqual(args, [
     'worktree', 'create', '--project', 'git:example/web', '--name', 'web-12-add-dark-mode', '--branch', 'feature/WEB-12__add-dark-mode--AB', '--no-parent', '--json',
     '--reference', 'https://example.atlassian.net/browse/WEB-12', '--agent', 'codex', '--prompt', 'Go'
   ])
-  assert.ok(!worktreeCreateArgs({ projectId: 'git:example/web', name: 'web-12', branch: null, task: jiraTask, agent: 'codex', prompt: 'Go' }).includes('--branch'))
+  assert.ok(!worktreeCreateArgs({ projectId: 'git:example/web', setupId: null, name: 'web-12', branch: null, task: jiraTask, agent: 'codex', prompt: 'Go' }).includes('--branch'))
+})
+
+test('worktree create names the project host setup in place of the project when it has one', () => {
+  const args = worktreeCreateArgs({ projectId: 'github:acme/web', setupId: 'setup-wsl', name: 'issue-42-add-dark-mode', branch: null, task: githubTask, agent: 'claude', prompt: 'Complete #42' })
+  assert.deepEqual(args, [
+    'worktree', 'create', '--project-host-setup', 'setup-wsl', '--name', 'issue-42-add-dark-mode', '--no-parent', '--json',
+    '--issue', '42', '--agent', 'claude', '--prompt', 'Complete #42'
+  ])
 })
 
 test('worktree activate selects the worktree by id', () => {

@@ -6,8 +6,8 @@ import { isRecord } from './json'
 import { orcaResult } from './orca'
 import { orcaDefaultAgent, type AgentChoice, type AgentsResult } from './protocol'
 
-/** `orca agent installed`: the agents Orca can start on the host of the worktree `worktreeId`.
- *  Always an `id:` selector: `active` resolves from the caller's own folder, not from the worktree
+/** `orca agent installed`: the agents Orca can start in the project host setup of the worktree
+ *  `worktreeId`, the same for each worktree of that setup. Always an `id:` selector: `active` resolves from the caller's own folder, not from the worktree
  *  focused in Orca (docs/reference.md). */
 export function agentInstalledArgs(worktreeId: string): string[] {
   return ['agent', 'installed', '--worktree', `id:${worktreeId}`, '--json']

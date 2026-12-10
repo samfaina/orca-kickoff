@@ -514,7 +514,9 @@ export function appendTasks(tasks: Task[], next: Task[]): Task[] {
   ]
 }
 
-export type TaskWorktree = { worktreeId: string; name: string; agent: string | null }
+/** A task worktree: its id, its name, the agent running in it, and `setup`, the key of its project
+ *  host setup (`setupOf` in `src/orca.ts`), whose available agents its card offers. */
+export type TaskWorktree = { worktreeId: string; name: string; agent: string | null; setup: string }
 
 export type TaskList =
   /** No worktree selected in Orca. */
@@ -590,7 +592,7 @@ export type LinearChoicesResult =
     }
   | { kind: 'error'; message: string }
 
-/** An agent Orca can start on a host, as `orca agent installed` lists it: the id `--agent` takes,
+/** An agent Orca can start in a project host setup, as `orca agent installed` lists it: the id `--agent` takes,
  *  Orca's display name, and whether it is Orca's default agent. */
 export type AvailableAgent = { id: string; name: string; default: boolean }
 
@@ -602,6 +604,15 @@ export function orcaDefaultAgent(agents: readonly AvailableAgent[]): AvailableAg
 /** The available agents, in Orca's order, or why they couldn't be read. */
 export type AgentsResult =
   | { kind: 'ready'; agents: AvailableAgent[] }
+  | { kind: 'error'; message: string }
+
+/** The available agents of each project host setup the active project's cards launch in, by setup
+ *  key (`setupOf` in `src/orca.ts`): the selected worktree's, and those of the project's task
+ *  worktrees. `selected` is the selected worktree's, where a task that has not been started launches,
+ *  and whose agents Project settings' Agent offers. An error when none can be read, as with no
+ *  worktree selected. */
+export type SetupAgentsResult =
+  | { kind: 'ready'; selected: string; setups: Record<string, AgentsResult> }
   | { kind: 'error'; message: string }
 
 export type ActionResult = { ok: true } | { ok: false; message: string }
@@ -636,9 +647,10 @@ declare module 'orca' {
      *  reads without `--workspace`): with `team` blank or missing, its teams and Linear projects,
      *  and the workspaces connected, else its teams and the lists of the team of that key. */
     'linear.choices': { input: { workspaceId: string; team?: string }; output: LinearChoicesResult }
-    /** The agents Orca can start on the active worktree's host, for Project settings' Agent and the
-     *  task's card: read again on each request. An error with no active worktree. */
-    'agents.load': { input: {}; output: AgentsResult }
+    /** The agents Orca can start in each project host setup the active project's cards launch in,
+     *  for the cards, and in the selected worktree's, for Project settings' Agent: read again on each
+     *  request, once per setup. An error with no worktree selected. */
+    'agents.load': { input: {}; output: SetupAgentsResult }
     'task.start': { input: LaunchRequest; output: StartResult }
     /** A Run here: a new agent in the task's task worktree, or, for a task that has not been
      *  started, in the worktree selected in Orca, with the template's prompt for the task, and no

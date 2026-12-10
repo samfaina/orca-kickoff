@@ -18,6 +18,8 @@ import {
   parseWorktreePs,
   parseWorktrees,
   PROJECT_LIST_ARGS,
+  setupOf,
+  startSetup,
   worktreeActivateArgs,
   worktreeCreateArgs,
   WORKTREE_CREATE_TIMEOUT_MS,
@@ -45,6 +47,7 @@ import {
   type LaunchRequest,
   type RunHereRequest,
   type LinearChoicesResult,
+  type SetupAgentsResult,
   type ProjectRef,
   type ProjectSettings,
   type Settings,
@@ -75,7 +78,7 @@ import { buildPrompt, findTemplate, TEMPLATE_GONE } from './template'
  *  this long, so it doesn't make a second worktree. */
 const TIMEOUT_GUARD_MS = 5 * 60_000
 
-/** Why the agents of the active worktree's host can't be read when no worktree is active. */
+/** Why the agents of the selected worktree's setup can't be read when no worktree is selected. */
 const NO_ACTIVE_WORKTREE = "No worktree is selected in Orca, so Kickoff can't read the agents of its host."
 
 export type WorkerDependencies = {
@@ -116,8 +119,8 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
     return { projects: parseProjects(projects), ...state }
   }
 
-  /** The agents Orca can start on the host of the worktree `worktreeId`, read each time they are
-   *  asked for: turning an agent off in Orca shows at once. A failure is data. */
+  /** The agents Orca can start in the project host setup of the worktree `worktreeId`, read each
+   *  time they are asked for: turning an agent off in Orca shows at once. A failure is data. */
   async function readAgents(worktreeId: string): Promise<AgentsResult> {
     try {
       return parseAvailableAgents(await run('orca', agentInstalledArgs(worktreeId)))
@@ -126,12 +129,27 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
     }
   }
 
-  /** The agents of the active worktree's host, for Project settings and the task's card. A failure
-   *  is data. */
-  async function loadAgents(): Promise<AgentsResult> {
+  /** The agents of each project host setup the active project's cards launch in: the selected
+   *  worktree's, for Project settings and the cards of tasks not started, and those of the
+   *  project's task worktrees, for their cards. Each setup is read once, on the first of its
+   *  worktrees. A failure is data, the whole answer's or one setup's. */
+  async function loadAgents(): Promise<SetupAgentsResult> {
     try {
-      const worktreeId = findActiveWorktreeId(parseWorktreePs(await run('orca', WORKTREE_PS_ARGS)))
-      return worktreeId === null ? { kind: 'error', message: NO_ACTIVE_WORKTREE } : await readAgents(worktreeId)
+      const { projects, worktrees, statuses } = await readOrca()
+      const activeId = findActiveWorktreeId(statuses)
+      const selected = worktrees.find((worktree) => worktree.id === activeId)
+      if (!selected) return { kind: 'error', message: NO_ACTIVE_WORKTREE }
+      const project = projects.find((candidate) => candidate.id === selected.projectId)
+      // Settings that can't be read leave out the task worktrees: their cards then offer no agent.
+      const settings = project ? await readProjectSettings(project.id).catch(() => null) : null
+      const providerId = project && settings ? projectProvider(settings, project) : null
+      const taskWorktrees = project && providerId ? Object.values(findTaskWorktrees(trackerOf(providerId), project.id, worktrees, statuses)) : []
+      const readOn = new Map<string, string>()
+      for (const { setup, worktreeId } of [{ setup: setupOf(selected), worktreeId: selected.id }, ...taskWorktrees]) {
+        if (!readOn.has(setup)) readOn.set(setup, worktreeId)
+      }
+      const setups = await Promise.all([...readOn].map(async ([setup, worktreeId]) => [setup, await readAgents(worktreeId)] as const))
+      return { kind: 'ready', selected: setupOf(selected), setups: Object.fromEntries(setups) }
     } catch (error) {
       return { kind: 'error', message: messageOf(error) }
     }
@@ -231,7 +249,11 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
 
   async function checkAndCreate(id: string, { projectId, task, templateId, agent: choice }: LaunchRequest): Promise<StartResult> {
     try {
-      const [projectsOut, worktreesOut] = await Promise.all([run('orca', PROJECT_LIST_ARGS), run('orca', WORKTREE_LIST_ARGS)])
+      const [projectsOut, worktreesOut, statusesOut] = await Promise.all([
+        run('orca', PROJECT_LIST_ARGS),
+        run('orca', WORKTREE_LIST_ARGS),
+        run('orca', WORKTREE_PS_ARGS)
+      ])
       const project = parseProjects(projectsOut).find((candidate) => candidate.id === projectId)
       if (!project) return { ok: false, message: `Orca has no project "${projectId}".` }
       const worktrees = parseWorktrees(worktreesOut)
@@ -249,12 +271,11 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       }
       const stored = await readStoredSettings()
       const settings = projectSettings(stored, projectId)
-      // The worktree is created on the host of the project's main worktree, which may not be the
-      // active one's: the person may have switched projects since the list loaded.
-      const main = worktrees.find((worktree) => worktree.projectId === projectId && worktree.isMain)
-      const agents: AgentsResult = main
-        ? await readAgents(main.id)
-        : { kind: 'error', message: `Orca lists no main worktree of ${project.name}.` }
+      // The worktree is created in the selected worktree's setup, so that setup's agents are the
+      // ones to check, as the task's card offered them.
+      const where = startSetup(project, task.key, worktrees, parseWorktreePs(statusesOut))
+      if (!where.ok) return where
+      const agents = await readAgents(where.worktreeId)
       // The agent chosen on the task's card, else the project's agent choice.
       const agent = resolveAgent(choice ?? settings.agent, agents)
       if (!agent.ok) return agent
@@ -270,7 +291,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       // {{branch}} is the branch as filled in, without a -2 Orca may add: the prompt comes first.
       const prompt = buildPrompt(template.text, task, project, branch ?? name, settings)
       if (!prompt.ok) return prompt
-      const args = worktreeCreateArgs({ projectId, name, branch, task, agent: agent.agent, prompt: prompt.prompt })
+      const args = worktreeCreateArgs({ projectId, setupId: where.setupId, name, branch, task, agent: agent.agent, prompt: prompt.prompt })
       creating.set(id, { projectId, taskKey: task.key })
       void createAndPostEnd(id, args, { projectId, taskKey: task.key })
       return { ok: true, underWay: true }
@@ -331,7 +352,8 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       const where = runHereDestination({ projectId, task, taskWorktreeId, ...state })
       if (!where.ok) return where
       const settings = projectSettings(stored, projectId)
-      // The launch runs in the destination, so its host's agents are the ones to check.
+      // The launch runs in the destination, so its setup's agents are the ones to check, as the
+      // task's card offered them.
       const agents = await readAgents(where.destination.worktreeId)
       const launch = runHereLaunch({
         destination: where.destination,

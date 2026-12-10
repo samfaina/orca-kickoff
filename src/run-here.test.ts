@@ -24,6 +24,7 @@ const worktree = (id: string, projectId: string, name: string, more: Partial<Orc
   name,
   isArchived: false,
   isMain: false,
+  setupId: null,
   githubIssues: [],
   jiraKeys: [],
   linearKeys: [],
