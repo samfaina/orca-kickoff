@@ -187,20 +187,13 @@ test('worktree create carries --reference <url> on Jira, never --issue', () => {
   assert.ok(!args.includes('--issue'))
 })
 
-test('worktree create has no --agent or --prompt when the agent choice is none', () => {
-  const args = worktreeCreateArgs({ projectId: 'git:example/web', name: 'web-12', branch: null, task: jiraTask, agent: null, prompt: 'ignored' })
-  assert.ok(!args.includes('--agent'))
-  assert.ok(!args.includes('--prompt'))
-  assert.ok(!args.includes('ignored'))
-})
-
 test('worktree create carries --branch after --name when a branch is given, and none without one', () => {
-  const args = worktreeCreateArgs({ projectId: 'git:example/web', name: 'web-12-add-dark-mode', branch: 'feature/WEB-12__add-dark-mode--AB', task: jiraTask, agent: null, prompt: '' })
+  const args = worktreeCreateArgs({ projectId: 'git:example/web', name: 'web-12-add-dark-mode', branch: 'feature/WEB-12__add-dark-mode--AB', task: jiraTask, agent: 'codex', prompt: 'Go' })
   assert.deepEqual(args, [
     'worktree', 'create', '--project', 'git:example/web', '--name', 'web-12-add-dark-mode', '--branch', 'feature/WEB-12__add-dark-mode--AB', '--no-parent', '--json',
-    '--reference', 'https://example.atlassian.net/browse/WEB-12'
+    '--reference', 'https://example.atlassian.net/browse/WEB-12', '--agent', 'codex', '--prompt', 'Go'
   ])
-  assert.ok(!worktreeCreateArgs({ projectId: 'git:example/web', name: 'web-12', branch: null, task: jiraTask, agent: null, prompt: '' }).includes('--branch'))
+  assert.ok(!worktreeCreateArgs({ projectId: 'git:example/web', name: 'web-12', branch: null, task: jiraTask, agent: 'codex', prompt: 'Go' }).includes('--branch'))
 })
 
 test('worktree activate selects the worktree by id', () => {

@@ -159,11 +159,11 @@ test('a failed timed save keeps its changes pending under the ones made meanwhil
 test('Save now saves every pending change at once and cancels the timer', async () => {
   const { saver, storage, timers, reports } = setup()
   saver.change('github:acme/web', { agent: 'codex' })
-  saver.change('github:acme/api', { agent: 'none' })
+  saver.change('github:acme/api', { agent: 'gemini' })
   await saver.saveNow()
   assert.deepEqual(timers.delays(), [])
   assert.equal(storage.project('github:acme/web')?.agent, 'codex')
-  assert.equal(storage.project('github:acme/api')?.agent, 'none')
+  assert.equal(storage.project('github:acme/api')?.agent, 'gemini')
   assert.deepEqual(storage.log, ['get settings', 'set settings'])
   assert.deepEqual(reports, ['saved'])
 })
@@ -208,7 +208,7 @@ test("a write of a project's changes saves the pending changes first, then compu
   })
   await settle()
   // A save asked for while the project's write runs waits for both of its writes.
-  saver.change('github:acme/web', { agent: 'none' })
+  saver.change('github:acme/web', { agent: 'gemini' })
   const after = saver.saveNow()
   storage.release()
   await settle()
@@ -219,7 +219,7 @@ test("a write of a project's changes saves the pending changes first, then compu
   assert.deepEqual(seen, ['t-impl'])
   storage.release()
   await after
-  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, defaultTemplateId: 't-impl', agent: 'none' })
+  assert.deepEqual(storage.project('github:acme/web'), { providers: {}, defaultTemplateId: 't-impl', agent: 'gemini' })
   assert.deepEqual(reports, ['saved', 'saved'])
 })
 
@@ -281,9 +281,9 @@ test("a write of a project's changes and global ones saves the pending changes f
 
 test('a write of global changes alone keeps every project as stored', async () => {
   const { saver, storage } = setup()
-  storage.seed({ version: 1, projects: { 'github:acme/api': { providers: {}, agent: 'none' } }, global: { templates: [review] } })
+  storage.seed({ version: 1, projects: { 'github:acme/api': { providers: {}, agent: 'gemini' } }, global: { templates: [review] } })
   await saver.writeProjectAndGlobal('github:acme/web', () => ({ answer: null, global: { templates: [] } }))
-  assert.deepEqual(storage.project('github:acme/api'), { providers: {}, agent: 'none' })
+  assert.deepEqual(storage.project('github:acme/api'), { providers: {}, agent: 'gemini' })
   assert.equal(storage.project('github:acme/web'), undefined)
   assert.deepEqual(storage.global(), { templates: [] })
 })
@@ -470,7 +470,7 @@ const globalBranchTemplate = (storage: ReturnType<typeof fakeStorage>) => (stora
 
 test('an edit of the global branch settings waits for the timed save with the pending project changes, and both land in one write, on top of the global ones as stored', async () => {
   const { saver, storage, timers, reports } = setup()
-  storage.seed({ version: 1, projects: { 'github:acme/api': { providers: {}, agent: 'none' } }, global: { templates: [review], branch: teamBranch } })
+  storage.seed({ version: 1, projects: { 'github:acme/api': { providers: {}, agent: 'gemini' } }, global: { templates: [review], branch: teamBranch } })
   saver.change('github:acme/web', { agent: 'codex' })
   saver.changeGlobalBranch({ branchTemplate: 'fix/{{task_key}}' })
   saver.changeGlobalBranch({ titleExclusion: '' })
@@ -481,7 +481,7 @@ test('an edit of the global branch settings waits for the timed save with the pe
   assert.deepEqual(storage.log, ['get settings', 'set settings'])
   assert.deepEqual(storage.global(), { templates: [review], branch: { branchTemplate: 'fix/{{task_key}}', branchTypeFallback: 'feature', titleExclusion: '' } })
   assert.deepEqual(storage.project('github:acme/web'), { providers: {}, agent: 'codex' })
-  assert.deepEqual(storage.project('github:acme/api'), { providers: {}, agent: 'none' })
+  assert.deepEqual(storage.project('github:acme/api'), { providers: {}, agent: 'gemini' })
   assert.deepEqual(reports, ['saved'])
 })
 
@@ -595,7 +595,7 @@ test('a publish whose own write fails, after the pending changes landed, rejects
 
 test('the settings as stored, with every pending change on top, show what was typed before it is saved', async () => {
   const { saver } = setup()
-  const stored = { version: 1 as const, projects: { 'github:acme/web': { providers: {}, agent: 'none' } }, global: { branch: teamBranch } }
+  const stored = { version: 1 as const, projects: { 'github:acme/web': { providers: {}, agent: 'gemini' } }, global: { branch: teamBranch } }
   saver.change('github:acme/web', { agent: 'codex' })
   saver.changeGlobalBranch({ branchTypeFallback: 'chore' })
   const shown = saver.withPending(stored)

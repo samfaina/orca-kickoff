@@ -109,7 +109,7 @@ The user action that creates a task worktree for a task and launches an agent in
 _Avoid_: Launch, kick off, run, Run here (that launches an agent without a task worktree)
 
 **Run here**:
-The user action that launches a new agent in the worktree selected in Orca's sidebar, as it is, with the prompt filled from the chosen prompt template and a task. It creates no worktree, no branch and no link, so the task is not started and can be run here again. Only a task that has not been started offers it, and only when the agent chosen for that task names an agent.
+The user action that launches a new agent in the worktree selected in Orca's sidebar, as it is, with the prompt filled from the chosen prompt template and a task. It creates no worktree, no branch and no link, so the task is not started and can be run here again. Only a task that has not been started offers it.
 _Avoid_: Start here, start without worktree, snippet
 
 **Task worktree**:
@@ -121,7 +121,7 @@ The association between a task and a task worktree, recorded by Orca on the work
 _Avoid_: Mapping, binding
 
 **Agent choice**:
-The per-project setting that says which agent a Start or a Run here launches, unless the user chooses another one for that task on its card: Orca's default agent, a named agent, or none.
+The per-project setting that says which agent a Start or a Run here launches, unless the user chooses another one for that task on its card: Orca's default agent or a named agent. Every Start and Run here launches an agent.
 _Avoid_: Default agent (that is Orca's own setting)
 
 **Available agent**:

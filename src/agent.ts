@@ -33,18 +33,17 @@ export function parseAvailableAgents(stdout: string): AgentsResult {
   }
 }
 
-/** The agent to launch, `null` for none. */
-export type AgentResolution = { ok: true; agent: string | null } | { ok: false; message: string }
+/** The agent to launch, or why there is none to launch. */
+export type AgentResolution = { ok: true; agent: string } | { ok: false; message: string }
 
 /** The agent chosen for a task, on its card or as the project's agent choice, as an agent id,
- *  given the available agents or why they couldn't be read. "No agent" is none. "Orca default",
- *  also when unset, is the agent marked default, and fails when none is or the list can't be read:
- *  Kickoff doesn't guess Orca's fallback. A named agent the list doesn't have fails before Orca is
+ *  given the available agents or why they couldn't be read: always an agent, or a failure that says
+ *  to choose one. "Orca default", also when unset, is the agent marked default, and fails when none
+ *  is or the list can't be read: Kickoff doesn't guess Orca's fallback. A named agent the list doesn't have fails before Orca is
  *  asked; with no list it goes to Orca as it is, which refuses an unknown id itself. The messages
  *  name both places an agent is chosen, except when the list can't be read: the card then offers
  *  no agent `Select`. */
 export function resolveAgent(choice: AgentChoice | undefined, available: AgentsResult): AgentResolution {
-  if (choice === 'none') return { ok: true, agent: null }
   if (choice === undefined || choice === 'orca-default') {
     if (available.kind === 'error') {
       return { ok: false, message: `Couldn't read Orca's default agent: choose an agent in Project settings. ${available.message}` }
