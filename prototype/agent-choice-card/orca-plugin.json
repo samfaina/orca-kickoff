@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 2,
+  "id": "kickoff-agent-choice-prototype",
+  "name": "Kickoff agent choice (prototype)",
+  "version": "0.1.0",
+  "description": "A sidebar panel built from Orca components.",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "execution": "sandboxed-ui",
+  "pluginApi": 1,
+  "contributes": {
+    "panels": [
+      {
+        "id": "kickoff-agent-choice-prototype",
+        "title": "Kickoff agent choice (prototype)",
+        "icon": "blocks",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  }
+}
