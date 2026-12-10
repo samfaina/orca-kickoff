@@ -5,7 +5,7 @@
 import type { About } from './about'
 import { isRecord } from './json'
 import { INITIAL_LINEAR_QUERY, PROJECT_TEAM, readLinearQuery, withLinearQueryChanges } from './linear-query'
-import { fillTemplate, INITIAL_TEMPLATE_ID, INITIAL_TEMPLATE_NAME, JIRA_PROJECT_VARIABLE, LINEAR_TEAM_VARIABLE, sameTemplateName, usesVariable } from './template'
+import { fillTemplate, INITIAL_TEMPLATE_ID, INITIAL_TEMPLATE_NAME, JIRA_PROJECT_VARIABLE, LINEAR_TEAM_VARIABLE, ownTemplates, sameTemplateName, usesVariable } from './template'
 
 export type TrackerId = 'github' | 'jira' | 'linear'
 export type ProviderId = 'github' | 'jira-orca' | 'jira-twg' | 'linear-orca'
@@ -68,9 +68,17 @@ export type Filter = {
 /** A value per tracker: each tracker has filters of its own. */
 export type ByTracker<T> = { [K in TrackerId]?: T }
 
-/** 'orca-default', or any other string as an Orca agent id: every Start and Run here launches an
- *  agent. */
-export type AgentChoice = string
+/** What a Start or a Run here launches (ADR-0005): `agent` is 'orca-default' or an Orca agent id,
+ *  since every Start and Run here launches an agent. A model is named only with a named agent, and
+ *  an effort only with a named model; absent, each is Orca's default. */
+export type AgentChoice = {
+  agent: string
+  model?: string
+  effort?: string
+}
+
+/** The agent choice that stands for Orca's default agent. */
+export const ORCA_DEFAULT = 'orca-default'
 
 /** A named text with task variables that becomes the prompt of a Start or a Run here. */
 export type PromptTemplate = {
@@ -82,6 +90,10 @@ export type PromptTemplate = {
   name: string
   /** '': the prompt is the task URL. */
   text: string
+  /** What a Start or a Run here with this template launches, unless the task's card chooses
+   *  otherwise. Undefined: Orca's default agent, model and effort. A move between a project and
+   *  the global templates keeps it. */
+  agent?: AgentChoice
 }
 
 export type ProjectSettings = {
@@ -106,8 +118,6 @@ export type ProjectSettings = {
   /** One of the project's own templates or a global one; undefined or unknown: the first template
    *  the project lists. */
   defaultTemplateId?: string
-  /** undefined: 'orca-default'. */
-  agent?: AgentChoice
   /** The branch template, with `{{task_key}}`, `{{task_slug}}` and `{{branch_type}}`: the git
    *  branch a Start passes as `--branch` (`filledBranch` in src/naming.ts). Undefined or blank:
    *  none, and Orca names the branch. */
@@ -186,14 +196,14 @@ const PROVIDER_IDS = Object.keys(PROVIDER_TRACKERS) as ProviderId[]
 export function readSettings(raw: unknown): Settings {
   const settings: Settings = { version: 1, projects: {} }
   if (!isRecord(raw) || raw.version !== 1 || !isRecord(raw.projects)) return settings
-  for (const [id, project] of Object.entries(raw.projects)) {
-    if (isRecord(project)) settings.projects[id] = readProjectSettings(project)
-  }
   // Settings stored before global templates, filters and branch settings have no `global`, and
   // read with none.
   const global: GlobalSettings = {}
   const templates = readTemplates(isRecord(raw.global) ? raw.global.templates : undefined)
   if (templates.length > 0) global.templates = templates
+  for (const [id, project] of Object.entries(raw.projects)) {
+    if (isRecord(project)) settings.projects[id] = readProjectSettings(project, templates)
+  }
   const filters: ByTracker<Filter[]> = {}
   for (const tracker of TRACKER_IDS) {
     const stored = readFilters(isRecord(raw.global) && isRecord(raw.global.filters) ? raw.global.filters[tracker] : undefined)
@@ -205,7 +215,9 @@ export function readSettings(raw: unknown): Settings {
   return settings
 }
 
-function readProjectSettings(raw: Record<string, unknown>): ProjectSettings {
+/** A project's settings as stored; `globalTemplates`, as read, decide whether the project lists the
+ *  initial template while it stores none of its own. */
+function readProjectSettings(raw: Record<string, unknown>, globalTemplates: readonly PromptTemplate[]): ProjectSettings {
   const project: ProjectSettings = { providers: readProviderConfigs(raw.providers) }
   if (PROVIDER_IDS.includes(raw.provider as ProviderId)) project.provider = raw.provider as ProviderId
   const key = typeof raw.jiraProjectKey === 'string' ? jiraProjectKey(raw.jiraProjectKey) : ''
@@ -230,11 +242,18 @@ function readProjectSettings(raw: Record<string, unknown>): ProjectSettings {
   if (templates.length === 0 && typeof raw.template === 'string') {
     templates.push({ id: INITIAL_TEMPLATE_ID, name: INITIAL_TEMPLATE_NAME, text: raw.template })
   }
+  // A project stored before the agent choice belonged to the prompt template (ADR-0005) kept one
+  // agent in `agent`. One that names an agent moves into each of the project's own templates
+  // without an agent choice, and into the initial template when the project lists it and stores
+  // none: never into global templates, which other projects share. 'orca-default' moves nothing,
+  // nor does 'none', the "No agent" of older settings: every Start and Run here launches an agent
+  // now. Reading drops the field, so the next save writes no project agent.
+  if (typeof raw.agent === 'string' && raw.agent !== '' && raw.agent !== 'none' && raw.agent !== ORCA_DEFAULT) {
+    if (templates.length === 0) templates.push(...ownTemplates({}, globalTemplates))
+    for (const template of templates) template.agent ??= { agent: raw.agent }
+  }
   if (templates.length > 0) project.templates = templates
   if (typeof raw.defaultTemplateId === 'string') project.defaultTemplateId = raw.defaultTemplateId
-  // 'none' is the "No agent" of old settings: every Start and Run here launches an agent now, so it
-  // reads as unset, Orca default, and the next save drops it.
-  if (typeof raw.agent === 'string' && raw.agent !== '' && raw.agent !== 'none') project.agent = raw.agent
   // Settings stored before branch templates, or before global branch settings, have none of these,
   // and read the same.
   Object.assign(project, readBranchSettings(raw))
@@ -257,21 +276,36 @@ function readBranchSettings(raw: Record<string, unknown>): BranchSettings {
   return branch
 }
 
-/** The stored templates of the expected shape, in order, with only their id, name and text: any
- *  other field, such as the `newWorktree` an earlier version stored, is dropped. A template whose
- *  id or name, ignoring case, an earlier one already has is dropped too. */
+/** The stored templates of the expected shape, in order, with only their id, name, text and agent
+ *  choice: any other field, such as the `newWorktree` an earlier version stored, is dropped. A
+ *  template whose id or name, ignoring case, an earlier one already has is dropped too. */
 function readTemplates(raw: unknown): PromptTemplate[] {
   const templates: PromptTemplate[] = []
   if (!Array.isArray(raw)) return templates
   for (const item of raw) {
     if (!isRecord(item)) continue
+    const agent = readAgentChoice(item.agent)
     if (!strings(item, 'id', 'name', 'text')) continue
     const name = item.name.trim()
     if (item.id === '' || name === '') continue
     if (templates.some((template) => template.id === item.id || sameTemplateName(template.name, name))) continue
-    templates.push({ id: item.id, name, text: item.text })
+    templates.push(agent ? { id: item.id, name, text: item.text, agent } : { id: item.id, name, text: item.text })
   }
   return templates
+}
+
+/** A template's stored agent choice, or undefined, Orca's default, when it has none or one of
+ *  another shape. The chain is cut where it breaks: a model is kept only with a named agent, and
+ *  an effort only with a model, '' naming none. */
+function readAgentChoice(raw: unknown): AgentChoice | undefined {
+  if (!isRecord(raw) || typeof raw.agent !== 'string' || raw.agent === '') return undefined
+  const { model, effort } = raw
+  if ((model !== undefined && typeof model !== 'string') || (effort !== undefined && typeof effort !== 'string')) return undefined
+  const choice: AgentChoice = { agent: raw.agent }
+  if (raw.agent === ORCA_DEFAULT || model === undefined || model === '') return choice
+  choice.model = model
+  if (effort !== undefined && effort !== '') choice.effort = effort
+  return choice
 }
 
 /** The stored filters of the expected shape, in order, names trimmed. A filter whose id or name,
@@ -612,7 +646,7 @@ export type AgentsResult =
 /** The available agents of each project host setup the active project's cards launch in, by setup
  *  key (`setupOf` in `src/orca.ts`): the selected worktree's, and those of the project's task
  *  worktrees. `selected` is the selected worktree's, where a task that has not been started launches,
- *  and whose agents Project settings' Agent offers. An error when none can be read, as with no
+ *  and whose agents the Prompt templates view's Agent offers. An error when none can be read, as with no
  *  worktree selected. */
 export type SetupAgentsResult =
   | { kind: 'ready'; selected: string; setups: Record<string, AgentsResult> }
@@ -621,7 +655,8 @@ export type SetupAgentsResult =
 export type ActionResult = { ok: true } | { ok: false; message: string }
 
 /** What a Start or a Run here of a task is asked with: the template chosen for it, and `agent`, the
- *  agent chosen on its card. Without `agent`, the worker launches the project's agent choice. */
+ *  agent choice made on its card. Without `agent`, the worker launches the template's agent choice,
+ *  and without that, Orca's default agent. */
 export type LaunchRequest = { projectId: string; task: Task; templateId: string; agent?: AgentChoice }
 
 /** What a Run here of a task is asked with: a Start's request and `taskWorktreeId`, the id of the
@@ -651,7 +686,7 @@ declare module 'orca' {
      *  and the workspaces connected, else its teams and the lists of the team of that key. */
     'linear.choices': { input: { workspaceId: string; team?: string }; output: LinearChoicesResult }
     /** The agents Orca can start in each project host setup the active project's cards launch in,
-     *  for the cards, and in the selected worktree's, for Project settings' Agent: read again on each
+     *  for the cards, and in the selected worktree's, for the Prompt templates view's Agent: read again on each
      *  request, once per setup. An error with no worktree selected. */
     'agents.load': { input: {}; output: SetupAgentsResult }
     'task.start': { input: LaunchRequest; output: StartResult }
