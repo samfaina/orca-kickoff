@@ -65,7 +65,13 @@ test('"Orca default", also when unset, resolves to the agent marked default', ()
 test('"Orca default" with no agent marked default fails with a message to choose one, never guessing', () => {
   const failure = { ok: false, message: "Orca has no default agent: choose one on the task's card or in Project settings." }
   assert.deepEqual(resolveAgent('orca-default', agents(null)), failure)
-  assert.deepEqual(resolveAgent(undefined, { kind: 'ready', agents: [] }), failure)
+})
+
+test('with no agent Orca can start, any choice fails with a message saying so, not one to choose another', () => {
+  const failure = { ok: false, message: "Orca can't start any agent where this task launches: install one there, or turn one on in Orca's Settings → Agents." }
+  for (const choice of [undefined, 'orca-default', 'claude'] as const) {
+    assert.deepEqual(resolveAgent(choice, { kind: 'ready', agents: [] }), failure)
+  }
 })
 
 test('"Orca default" with a list that can\'t be read fails with a message and the reason', () => {

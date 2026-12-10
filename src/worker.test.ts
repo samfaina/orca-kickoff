@@ -1647,7 +1647,7 @@ test("a Start creates the worktree in the project host setup of the selected wor
   const wsl = await start({ ...answers, 'orca worktree ps': psSelecting('r9::/wsl/web') })
   assert.deepEqual(await wsl.worker.request('task.start', { ...startWeb42, agent: 'claude' }), {
     ok: false,
-    message: "claude isn't available in Orca: choose another agent on the task's card or in Project settings."
+    message: "Orca can't start any agent where this task launches: install one there, or turn one on in Orca's Settings → Agents."
   })
   assert.deepEqual(agentChecks(wsl.calls), [['agent', 'installed', '--worktree', 'id:r9::/wsl/web', '--json']])
   assert.equal(creates(wsl.calls).length, 0)
