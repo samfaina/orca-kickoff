@@ -2,7 +2,7 @@
 // of an agent there (`orca agent models`): the commands' arguments and the parsing of their answers.
 // Pure: the worker runs the commands, and `src/agent-choice.ts` resolves a launch against them.
 import { CliError, unreadableOutput } from './cli'
-import { isRecord } from './json'
+import { isRecord, nonEmpty } from './json'
 import { orcaResult } from './orca'
 import type { AgentsResult, ModelsResult } from './protocol'
 
@@ -75,8 +75,4 @@ export function modelsFailure(code: string | null, message: string): ModelsResul
   if (code === 'capability_unsupported') return { kind: 'none' }
   if (code === 'invalid_argument' && message.includes('Unknown command: agent models')) return { kind: 'none' }
   return { kind: 'error', message }
-}
-
-function nonEmpty(value: unknown): value is string {
-  return typeof value === 'string' && value !== ''
 }

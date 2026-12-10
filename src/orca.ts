@@ -2,7 +2,7 @@
 // over the `--json` stdout; the worker runs the commands.
 import { agentFlags, type AgentLaunchFlags } from './agent-choice'
 import { CliError, cleanMessage, jsonErrorCode, jsonErrorMessage, unreadableOutput } from './cli'
-import { isRecord, parseJson } from './json'
+import { isRecord, nonEmpty, parseJson } from './json'
 import { githubIssueNumber, taskKeyFromWorktreeName } from './naming'
 import type { ProjectRef, Task, TaskWorktree, TrackerId } from './protocol'
 
@@ -190,7 +190,9 @@ export function startSetup(
   return { ok: true, worktreeId: mains[0].id, setupId: mains[0].setupId }
 }
 
-export type WorktreeCreate = {
+/** A Start's `worktree create`: every Start launches an agent, with its model and effort when
+ *  given, and the prompt. */
+export type WorktreeCreate = AgentLaunchFlags & {
   projectId: string
   /** The project host setup to create the worktree in, which Orca then takes in place of the
    *  project; null: Orca picks one of the project's setups itself. */
@@ -199,12 +201,6 @@ export type WorktreeCreate = {
   /** The git branch, which Orca uses verbatim; null: Orca names it from `name`. */
   branch: string | null
   task: Pick<Task, 'tracker' | 'key' | 'url'>
-  /** Every Start launches an agent, with the prompt. */
-  agent: string
-  /** The model to give the agent; undefined: Orca's settings decide. */
-  model?: string
-  /** The effort to give the model, only with a model; undefined: none. */
-  effort?: string
   prompt: string
 }
 
@@ -256,8 +252,4 @@ export function orcaResult(stdout: string): unknown {
 function listOf(result: unknown, key: string): unknown[] {
   const list = isRecord(result) ? result[key] : undefined
   return Array.isArray(list) ? list : []
-}
-
-function nonEmpty(value: unknown): value is string {
-  return typeof value === 'string' && value !== ''
 }

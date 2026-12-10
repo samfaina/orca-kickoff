@@ -3432,19 +3432,21 @@ function TemplatesView({ draft, shown, projectName }: { draft: TemplateDraft; sh
 
 /** The template's agent choice, under its text: its Agent, among the agents Orca can start in the
  *  selected worktree's project host setup, with a note when they can't be read; its Model and
- *  Effort, unless the agent has no models; and what a launch with it passes Orca, or why it
- *  can't launch. The arguments are a Run here's: a Start of OpenCode with a model fails, as
- *  launching says. */
+ *  Effort, unless the agent has no models and none is stored, which they would then offer to drop;
+ *  and what a launch with it passes Orca, or why it can't launch. The arguments are a Run here's,
+ *  with a note when a Start of the same choice fails, as one of OpenCode with a model does. */
 function TemplateAgent({ draft }: { draft: TemplateDraft }) {
   const agents = launchAgents(read(availableAgents), null)
   const value = agentOf(draft.agent)
   const models = templateModels(draft)
   const loading = models === 'loading'
-  const showsModels = models === null || loading || models.kind === 'error' || (models.kind === 'ready' && models.models.length > 0)
   const ready = models !== null && !loading ? models : undefined
   const model = loading ? undefined : draft.agent?.model
   const effort = model === undefined ? undefined : draft.agent?.effort
-  const launch = templateLaunch(draft, agents, models)
+  const hasModels = ready === undefined || ready.kind === 'error' || (ready.kind === 'ready' && ready.models.length > 0)
+  const showsModels = hasModels || model !== undefined
+  const launch = templateLaunch(draft, agents, models, false)
+  const start = launch?.ok ? templateLaunch(draft, agents, models, true) : null
   return (
     <Stack gap="xs">
       <Select label="Agent" value={value} options={agentOptions(agents, value)} disabled={draft.saving} onChange={(agent) => chooseTemplateAgent(draft, agent)} />
@@ -3478,12 +3480,18 @@ function TemplateAgent({ draft }: { draft: TemplateDraft }) {
           {launch.message}
         </Text>
       )}
+      {start?.ok === false ? (
+        <Text size="sm" tone="warning">
+          {start.message}
+        </Text>
+      ) : null}
     </Stack>
   )
 }
 
-/** The value of the "Default" option of the Model and Effort `Select`s: no model, or no effort. */
-const DEFAULT_OPTION = 'default'
+/** The value of the "Default" option of the Model and Effort `Select`s: no model, or no effort. The
+ *  colon keeps it apart from the model ids and effort values Orca lists. */
+const DEFAULT_OPTION = ':default'
 
 /** The models of the agent the draft's agent choice names, in the selected worktree's project host
  *  setup: `loading` until they or the agents are read, an error when the agents can't be read, and
@@ -3493,40 +3501,42 @@ function templateModels(draft: TemplateDraft): ModelsResult | 'loading' | null {
   if (agent === ORCA_DEFAULT) return null
   const agents = read(availableAgents)
   if (agents === null) return 'loading'
-  if (agents.kind === 'error') return agents
+  if (agents.kind === 'error') return { kind: 'error', message: agents.message }
   return read(agentModels)[modelsKey(agents.selected, agent)] ?? 'loading'
 }
 
-/** What a Run here with the draft's agent choice passes Orca, or why it can't launch, as the worker
- *  resolves it; null until the agents, and the models a named model needs, are read. */
-function templateLaunch(draft: TemplateDraft, agents: AgentsResult | null, models: ModelsResult | 'loading' | null): AgentResolution | null {
+/** What a Run here, or a Start when `start`, with the draft's agent choice passes Orca, or why it
+ *  can't launch, as the worker resolves it; null until the agents, and the models a named model
+ *  needs, are read. */
+function templateLaunch(draft: TemplateDraft, agents: AgentsResult | null, models: ModelsResult | 'loading' | null, start: boolean): AgentResolution | null {
   if (agents === null || (agentWithModel(draft.agent) !== null && models === 'loading')) return null
-  return resolveAgent(draft.agent, agents, models !== null && models !== 'loading' ? { models } : {})
+  return resolveAgent(draft.agent, agents, models !== null && models !== 'loading' ? { models, start } : { start })
 }
 
 /** The Model `Select`'s options: "Default", then the agent's models by label when they are read,
- *  and `chosen` when they lack it, marked not available, or by its id when they can't be read. */
+ *  and `chosen` when they lack it (`withChosen`). */
 function modelOptions(models: ModelsResult | undefined, chosen: string | undefined): AgentOption[] {
   const listed = models?.kind === 'ready' ? models.models : null
   const options = [{ value: DEFAULT_OPTION, label: 'Default' }, ...(listed ?? []).map((model) => ({ value: model.id, label: model.label }))]
-  if (chosen !== undefined && !options.some((option) => option.value === chosen)) {
-    options.push({ value: chosen, label: listed === null ? chosen : `${chosen} (not available)` })
-  }
-  return options
+  return withChosen(options, chosen, listed !== null)
 }
 
 /** The Effort `Select`'s options: "Default", then, with a model chosen, its efforts by label, and
- *  `chosen` when they lack it, marked not available, or by its id when the models can't be read. */
+ *  `chosen` when they lack it (`withChosen`). */
 function effortOptions(models: ModelsResult | undefined, model: string | undefined, chosen: string | undefined): AgentOption[] {
   const options = [{ value: DEFAULT_OPTION, label: 'Default' }]
   if (model === undefined) return options
   const listed = models?.kind === 'ready' ? models.models : null
   const efforts = listed?.find((candidate) => candidate.id === model)?.efforts ?? []
   options.push(...efforts.map((effort) => ({ value: effort.value, label: effort.label })))
-  if (chosen !== undefined && !options.some((option) => option.value === chosen)) {
-    options.push({ value: chosen, label: listed === null ? chosen : `${chosen} (not available)` })
-  }
-  return options
+  return withChosen(options, chosen, listed !== null)
+}
+
+/** `options` with the stored `chosen` at the end when they lack it: marked not available when the
+ *  models were `listed`, else by its id, since they can't be read or the agent takes none. */
+function withChosen(options: AgentOption[], chosen: string | undefined, listed: boolean): AgentOption[] {
+  if (chosen === undefined || options.some((option) => option.value === chosen)) return options
+  return [...options, { value: chosen, label: listed ? `${chosen} (not available)` : chosen }]
 }
 
 /** What + offers on Jira, in place of the panel view, as the filter editor is: the title row with

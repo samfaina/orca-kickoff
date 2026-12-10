@@ -1349,6 +1349,8 @@ test("a template keeps its whole agent choice when saved untouched, and when mad
 const modelSelect = { type: 'Select', label: 'Model' }
 const effortSelect = { type: 'Select', label: 'Effort' }
 const launchArguments = { type: 'CodeView', label: 'Launch arguments' }
+/** The value of the Model and Effort `Select`s' "Default". */
+const DEFAULT = ':default'
 
 const LOW = { value: 'low', label: 'Low' }
 const HIGH = { value: 'high', label: 'High' }
@@ -1404,7 +1406,7 @@ test("with Orca's default agent, Model offers only Default, and with Default as 
   // Orca's default agent offers no model, so nothing is read for it.
   assert.deepEqual(asked, [])
   await view.select(agentSelect, 'claude')
-  assert.equal(view.valueOf(modelSelect), 'default')
+  assert.equal(view.valueOf(modelSelect), DEFAULT)
   assert.deepEqual(labelsOf(view, effortSelect), ['Default'])
   assert.equal(view.find(launchArguments)?.props.code, '--agent claude')
 })
@@ -1418,19 +1420,19 @@ test('another agent sets the model and the effort back to Default, and a model w
   assert.equal(view.find(launchArguments)?.props.code, '--agent claude --model claude-opus-5-5 --effort max')
   // Sonnet has no Max.
   await view.select(modelSelect, 'claude-sonnet-5-5')
-  assert.equal(view.valueOf(effortSelect), 'default')
+  assert.equal(view.valueOf(effortSelect), DEFAULT)
   await view.select(effortSelect, 'high')
   // Opus has High too.
   await view.select(modelSelect, 'claude-opus-5-5')
   assert.equal(view.valueOf(effortSelect), 'high')
-  await view.select(modelSelect, 'default')
-  assert.equal(view.valueOf(effortSelect), 'default')
+  await view.select(modelSelect, DEFAULT)
+  assert.equal(view.valueOf(effortSelect), DEFAULT)
   assert.deepEqual(labelsOf(view, effortSelect), ['Default'])
   await view.select(modelSelect, 'claude-opus-5-5')
   await view.select(effortSelect, 'low')
   await view.select(agentSelect, 'codex')
-  assert.equal(view.valueOf(modelSelect), 'default')
-  assert.equal(view.valueOf(effortSelect), 'default')
+  assert.equal(view.valueOf(modelSelect), DEFAULT)
+  assert.equal(view.valueOf(effortSelect), DEFAULT)
   assert.deepEqual(labelsOf(view, modelSelect), ['Default', 'GPT-6'])
   await view.select(modelSelect, 'gpt-6')
   await view.select(effortSelect, 'high')
@@ -1463,6 +1465,39 @@ test('Model and Effort are hidden for an agent that takes no model, or has no mo
   assert.ok(view.find(modelSelect))
 })
 
+test('a stored model of an agent that takes none, or has none listed, keeps Model and Effort shown, so they can go back to Default', async () => {
+  const { view, host } = await showWith(
+    { 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent([], { kind: 'ready', models: [] }) },
+    stored({ templates: [withChoice(implement, { agent: 'gemini', model: 'gemini-pro', effort: 'high' }), withChoice(triage, { agent: 'codex', model: 'gpt-6' })], defaultTemplateId: 't-impl' })
+  )
+  await view.press(promptTemplates)
+  assert.deepEqual(labelsOf(view, modelSelect), ['Default', 'gemini-pro'])
+  assert.deepEqual(labelsOf(view, effortSelect), ['Default', 'high'])
+  await view.select(modelSelect, DEFAULT)
+  assert.equal(view.find(modelSelect), null)
+  assert.equal(view.find(launchArguments)?.props.code, '--agent gemini')
+  await view.press(saveButton)
+  assert.deepEqual((storedProject(host) as { templates: unknown[] }).templates[0], withChoice(implement, { agent: 'gemini' }))
+
+  await view.press(promptTemplates)
+  await view.select(templateSelect, 't-triage')
+  assert.deepEqual(labelsOf(view, modelSelect), ['Default', 'gpt-6 (not available)'])
+})
+
+test('a template of OpenCode with a model shows its arguments, and says a Start of it fails', async () => {
+  const opencodeModels: ModelsResult = { kind: 'ready', models: [{ id: 'opencode/example-free', label: 'Example Free', efforts: [HIGH] }] }
+  const { view } = await showWith(
+    { 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('claude', ['claude', 'opencode']), 'models.load': () => opencodeModels },
+    stored({ templates: [withChoice(implement, { agent: 'opencode', model: 'opencode/example-free', effort: 'high' })] })
+  )
+  await view.press(promptTemplates)
+  assert.equal(view.find(launchArguments)?.props.code, '--agent opencode --model opencode/example-free --effort high')
+  const note = view.find({ type: 'Text', text: "OpenCode can't take a model when Orca creates the worktree: choose Default, or start the task and then Run here." })
+  assertProps(note!, { tone: 'warning' })
+  await view.select(modelSelect, DEFAULT)
+  assert.equal(view.find({ type: 'Text', text: /OpenCode can't take a model/ }), null)
+})
+
 test('while the models load, Model and Effort are disabled at Default, and no launch arguments show', async () => {
   const sonnetLow = withChoice(implement, { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'low' })
   const answer = held()
@@ -1478,8 +1513,8 @@ test('while the models load, Model and Effort are disabled at Default, and no la
   )
   const opening = view.press(promptTemplates)
   await drawn(view, modelSelect)
-  assertProps(view.find(modelSelect)!, { value: 'default', disabled: true })
-  assertProps(view.find(effortSelect)!, { value: 'default', disabled: true })
+  assertProps(view.find(modelSelect)!, { value: DEFAULT, disabled: true })
+  assertProps(view.find(effortSelect)!, { value: DEFAULT, disabled: true })
   assert.equal(view.find(launchArguments), null)
   answer.release()
   await opening

@@ -8,6 +8,11 @@ export function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+/** Whether the value is a string other than ''. */
+export function nonEmpty(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
+}
+
 /** Parsed JSON, or undefined when the text isn't JSON. */
 export function parseJson(raw: string): unknown {
   try {

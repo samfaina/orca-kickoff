@@ -1,5 +1,6 @@
 // Run here: where a launch goes, its checks, and the command, from Orca's answers. Pure; the
-// worker reads Orca, the agents of the destination's project host setup, and runs the launch.
+// worker reads Orca, the agents of the destination's project host setup and the chosen agent's
+// models there, and runs the launch.
 import type { AgentResolution } from './agent-choice'
 import { agentLaunchArgs, findTaskWorktrees, type OrcaWorktree, type OrcaWorktreeStatus } from './orca'
 import type { ProjectRef, PromptTemplate, Task, TrackerKeys } from './protocol'
