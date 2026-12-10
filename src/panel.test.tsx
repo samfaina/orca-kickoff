@@ -1688,6 +1688,21 @@ test("a card starts at its chosen template's agent choice, and choosing another 
   assert.deepEqual(starts.map(({ templateId, agent }) => [templateId, agent]), [['t-triage', undefined], ['t-impl', { agent: 'claude' }]])
 })
 
+test("the agent chosen on a card is dropped when its template changes without choosing one on it: another default template", async () => {
+  const starts: { templateId: string; agent?: AgentChoice }[] = []
+  const { view } = await showWith(
+    { 'tasks.load': ready([task('#42')]), 'task.start': (input) => (starts.push(input), { ok: true, underWay: true }) },
+    stored({ templates: [withChoice(implement, { agent: 'codex' }), withChoice(triage, { agent: 'gemini' })], defaultTemplateId: 't-impl' })
+  )
+  await view.select(cardAgent('#42'), 'claude')
+  await view.press(gear)
+  await view.select({ type: 'Select', label: 'Default template' }, 't-triage')
+  await view.press({ type: 'Button', text: 'Done' })
+  assert.equal(view.valueOf(cardAgent('#42')), 'gemini')
+  await view.press(startButton('#42'))
+  assert.deepEqual(starts.map(({ templateId, agent }) => [templateId, agent]), [['t-triage', undefined]])
+})
+
 test('every card that offers Start offers Run here, whatever agent is chosen on it, also in a project stored with the old "No agent"', async () => {
   const runs: { agent?: AgentChoice }[] = []
   const { view } = await showWith(

@@ -385,10 +385,14 @@ const taskErrors = atom<Record<string, string>>({})
  *  stored; a card whose template no longer exists shows the default template again. */
 const cardTemplates = atom<Record<string, string>>({})
 
-/** The agent choice made on each card, by project and task key, while the panel is open. Never
- *  stored; dropped when the card's template changes, and a card that no longer offers it shows its
- *  template's agent choice again. */
-const cardAgents = atom<Record<string, AgentChoice>>({})
+/** The agent choice made on each card, by project and task key, while the panel is open, with the
+ *  template it was made on. Never stored; it counts only while the card's template is that one,
+ *  however that template changes, and a card that no longer offers it shows its template's agent
+ *  choice again. */
+const cardAgents = atom<Record<string, CardAgentChoice>>({})
+
+/** An agent choice made on a card, and the template the card had then. */
+type CardAgentChoice = { templateId: string; choice: AgentChoice }
 
 /** Cards whose Run here hasn't answered yet, by project and task key. */
 const runningHere = atom<Record<string, true>>({})
@@ -459,18 +463,18 @@ function templateAgent(shown: ShownSettings, taskKey: string): AgentChoice | und
   return shown.templates.find((template) => template.id === id)?.agent
 }
 
-/** The agent choice made on the task's card while the card offers it, given `available`, the agents
- *  Orca can start where it launches (`launchAgents`), else undefined: the template's agent choice
- *  then decides, as the worker reads it. */
+/** The agent choice made on the task's card while the card still has the template it was made on
+ *  and offers it, given `available`, the agents Orca can start where it launches (`launchAgents`),
+ *  else undefined: the template's agent choice then decides, as the worker reads it. */
 function cardAgentChoice(shown: ShownSettings, taskKey: string, available: AgentsResult | null): AgentChoice | undefined {
   const chosen = read(cardAgents)[cardKey(shown.projectId, taskKey)]
-  if (!chosen) return undefined
-  const offered = cardAgentOptions(available, agentOf(templateAgent(shown, taskKey)))?.some((option) => option.value === chosen.agent) ?? false
-  return offered ? chosen : undefined
+  if (chosen?.templateId !== chosenTemplateId(shown, taskKey)) return undefined
+  const offered = cardAgentOptions(available, agentOf(templateAgent(shown, taskKey)))?.some((option) => option.value === chosen.choice.agent) ?? false
+  return offered ? chosen.choice : undefined
 }
 
 /** `chosen` without the card's entry of the task, so its template's agent choice decides again. */
-function withoutCardAgent(chosen: Record<string, AgentChoice>, key: string): Record<string, AgentChoice> {
+function withoutCardAgent(chosen: Record<string, CardAgentChoice>, key: string): Record<string, CardAgentChoice> {
   const { [key]: _dropped, ...rest } = chosen
   return rest
 }
@@ -1383,8 +1387,8 @@ async function load(reason: 'poll' | 'other' = 'other'): Promise<void> {
       // Storage unreadable: the settings stay hidden, and a Start reads them again for its template.
     }
     if (mine !== generation) return
-    // A load may open Project settings by itself, and a load after the poll saw the active project
-    // change may find the selected worktree in another setup.
+    // The cards offer the agents of the setups they launch in, and a load after the poll saw the
+    // active project change may find the selected worktree in another setup.
     void loadAgents()
   }
   if (read(shownSettings)?.provider === 'jira-orca') void loadJiraSites()
@@ -3174,14 +3178,16 @@ function chooseCardTemplate(projectId: string, taskKey: string, id: string): voi
 /** The card's agent `Select`, 96 px wide after the template `Select`, so that one keeps the space
  *  the buttons leave; only when two or more agents are available where the card's next Start or Run
  *  here launches: in the setup of `worktree`, its task worktree, else in the selected worktree's. It
- *  starts at the agent of the card's template. A choice here is never written to the template, and
- *  choosing the template's agent again leaves the choice to the template. */
+ *  starts at the agent of the card's template. A choice here is never written to the template, holds
+ *  only while the card keeps the template it was made on, and choosing the template's agent again
+ *  leaves the choice to the template. */
 function CardAgent({ task, projectId, worktree }: { task: Task; projectId: string; worktree: TaskWorktree | null }) {
   const shown = read(shownSettings)
   const agents = launchAgents(read(availableAgents), worktree)
   if (shown?.projectId !== projectId) return null
-  const fromTemplate = templateAgent(shown, task.key)
-  const options = cardAgentOptions(agents, agentOf(fromTemplate))
+  const templateId = chosenTemplateId(shown, task.key)
+  const ofTemplate = agentOf(templateAgent(shown, task.key))
+  const options = cardAgentOptions(agents, ofTemplate)
   if (options === null) return null
   const key = cardKey(projectId, task.key)
   return (
@@ -3189,10 +3195,12 @@ function CardAgent({ task, projectId, worktree }: { task: Task; projectId: strin
       <Select
         label={`Agent for ${task.key}`}
         labelHidden
-        value={agentOf(cardAgentChoice(shown, task.key, agents) ?? fromTemplate)}
+        value={cardAgentChoice(shown, task.key, agents)?.agent ?? ofTemplate}
         options={options}
         onChange={(agent) =>
-          update(cardAgents, (chosen) => (agent === agentOf(fromTemplate) ? withoutCardAgent(chosen, key) : { ...chosen, [key]: { agent } }))
+          update(cardAgents, (chosen) =>
+            agent === ofTemplate ? withoutCardAgent(chosen, key) : { ...chosen, [key]: { templateId, choice: { agent } } }
+          )
         }
       />
     </Box>

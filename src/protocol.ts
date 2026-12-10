@@ -5,7 +5,7 @@
 import type { About } from './about'
 import { isRecord } from './json'
 import { INITIAL_LINEAR_QUERY, PROJECT_TEAM, readLinearQuery, withLinearQueryChanges } from './linear-query'
-import { fillTemplate, INITIAL_TEMPLATE_ID, INITIAL_TEMPLATE_NAME, INITIAL_TEMPLATE_TEXT, JIRA_PROJECT_VARIABLE, LINEAR_TEAM_VARIABLE, sameTemplateName, usesVariable } from './template'
+import { fillTemplate, INITIAL_TEMPLATE_ID, INITIAL_TEMPLATE_NAME, JIRA_PROJECT_VARIABLE, LINEAR_TEAM_VARIABLE, ownTemplates, sameTemplateName, usesVariable } from './template'
 
 export type TrackerId = 'github' | 'jira' | 'linear'
 export type ProviderId = 'github' | 'jira-orca' | 'jira-twg' | 'linear-orca'
@@ -202,7 +202,7 @@ export function readSettings(raw: unknown): Settings {
   const templates = readTemplates(isRecord(raw.global) ? raw.global.templates : undefined)
   if (templates.length > 0) global.templates = templates
   for (const [id, project] of Object.entries(raw.projects)) {
-    if (isRecord(project)) settings.projects[id] = readProjectSettings(project, templates.length > 0)
+    if (isRecord(project)) settings.projects[id] = readProjectSettings(project, templates)
   }
   const filters: ByTracker<Filter[]> = {}
   for (const tracker of TRACKER_IDS) {
@@ -215,9 +215,9 @@ export function readSettings(raw: unknown): Settings {
   return settings
 }
 
-/** A project's settings as stored; `hasGlobalTemplates` says whether the project lists global
- *  templates, and so whether it lists the initial template while it stores none of its own. */
-function readProjectSettings(raw: Record<string, unknown>, hasGlobalTemplates: boolean): ProjectSettings {
+/** A project's settings as stored; `globalTemplates`, as read, decide whether the project lists the
+ *  initial template while it stores none of its own. */
+function readProjectSettings(raw: Record<string, unknown>, globalTemplates: readonly PromptTemplate[]): ProjectSettings {
   const project: ProjectSettings = { providers: readProviderConfigs(raw.providers) }
   if (PROVIDER_IDS.includes(raw.provider as ProviderId)) project.provider = raw.provider as ProviderId
   const key = typeof raw.jiraProjectKey === 'string' ? jiraProjectKey(raw.jiraProjectKey) : ''
@@ -249,7 +249,7 @@ function readProjectSettings(raw: Record<string, unknown>, hasGlobalTemplates: b
   // nor does 'none', the "No agent" of older settings: every Start and Run here launches an agent
   // now. Reading drops the field, so the next save writes no project agent.
   if (typeof raw.agent === 'string' && raw.agent !== '' && raw.agent !== 'none' && raw.agent !== ORCA_DEFAULT) {
-    if (templates.length === 0 && !hasGlobalTemplates) templates.push({ id: INITIAL_TEMPLATE_ID, name: INITIAL_TEMPLATE_NAME, text: INITIAL_TEMPLATE_TEXT })
+    if (templates.length === 0) templates.push(...ownTemplates({}, globalTemplates))
     for (const template of templates) template.agent ??= { agent: raw.agent }
   }
   if (templates.length > 0) project.templates = templates

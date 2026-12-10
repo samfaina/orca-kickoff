@@ -129,7 +129,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
   }
 
   /** The agents of each project host setup the active project's cards launch in: the selected
-   *  worktree's, for Project settings and the cards of tasks not started, and those of the
+   *  worktree's, for the Prompt templates view's Agent and the cards of tasks not started, and those of the
    *  project's task worktrees, for their cards. Each setup is read once, on the first of its
    *  worktrees. A failure is data, the whole answer's or one setup's. */
   async function loadAgents(): Promise<SetupAgentsResult> {
