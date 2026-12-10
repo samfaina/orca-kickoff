@@ -329,7 +329,7 @@ Layout and sizing, from the generated types and `references/components.md` of `o
 - A plugin can't scroll to a component or focus a field: no component takes a `ref`, a focus prop or a scroll position, and the host API has no such call. `Input` takes `invalid` to mark a field **[Verified]** (generated types of Orca 1.4.265). So Project settings name the field to fix in the bar under the form rather than taking you to it.
 - Field width: `Select`, `Input` and `Textarea` have no size or width prop (`Textarea` has `rows`, 2 to 20). A `Box` around them sizes them: `width`, `minWidth`, `maxWidth`, `grow` and `shrink={false}`. `Button` and `IconButton` take `size: 'xs' | 'sm' | 'md'`. In a `Stack` with no `align`, fields, tables and cards fill the width and buttons keep their own. With `align="stretch"`, buttons fill the width too, as Kickoff's "Load more" does **[Verified]** (generated types of Orca 1.4.261).
 - `Box` also takes `direction`, `gap`, `padding`, `paddingX`, `paddingY`, `margin`, `align`, `justify`, `wrap`, `columns`, `border`, `radius` and `background`. `Row` takes only `gap`, `align`, `justify` and `wrap`.
-- A `Box` is a column unless `direction="row"` or `columns` is set **[Verified]** (generated types of Orca 1.4.271), so `justify` alone places its children up and down. The line with Kickoff's version under Project settings is a `Box direction="row" justify="center"` around a `Text size="xs" muted` (issue #149); that it draws centred across the panel is **[Assumed]**, for the maintainer to see in Orca. Since issue #153 the `Text` ends with a `Link`, `★ Star on GitHub`, to `https://github.com/samfaina/orca-kickoff` (`KICKOFF_REPOSITORY_URL` in `src/about.ts`). Once the version is known, the link follows it after ` · `; until then, the link shows alone. GitHub has no URL that stars a repository, so the link opens the repository's root, where its Star button is. That it opens in the browser, through `shell.openExternal` as the task cards' links do, is **[Assumed]**, for the maintainer to see in Orca.
+- A `Box` is a column unless `direction="row"` or `columns` is set **[Verified]** (generated types of Orca 1.4.271), so `justify` alone places its children up and down. The line with Kickoff's version under Project settings is a `Box direction="row" justify="center"` around a `Text size="xs" muted` (issue #149); that it draws centred across the panel is **[Assumed]**, for the maintainer to see in Orca. Since issue #153 the `Text` ends with a `Link`, `★ Star on GitHub`, to `https://github.com/samfaina/orca-kickoff` (`KICKOFF_REPOSITORY_URL` in `src/about.ts`). Once the version is known, the link follows it after ` · `; until then, the link shows alone. GitHub has no URL that stars a repository, so the link opens the repository's root, where its Star button is. It opens in the system browser, through `shell.openExternal` as the task key does **[Verified]** (see [Links from a panel](#links-from-a-panel)).
 - `Text` takes `tone`, `muted`, `size`, `weight` and a boolean `truncate`; there is no line clamp.
 - `Table`: columns (`width`, `minWidth`, `hideBelow: 'sm' | 'md'` for under 360 px or 480 px, `sortable`), rows of plain cells (`string`, `number`, `boolean`, `null` or a relative time), `selectionMode`, `onRowAction` (Enter or a double click), `sort` and `onSortChange` (the plugin sorts), and `hasMore` with `onLoadMore`, called when scrolling near the last row. Rows scroll inside the table and only those in view are drawn. Cells can't hold components, so a row can't have its own button or `Select`, and there is no built-in filter.
 - `ListItem` takes `title`, `description`, `icon`, `current`, `disabled` and `onPress`; with `onPress` the whole row is the press target and can't hold other controls.
@@ -359,6 +359,15 @@ await plugin.request('request.name', input, { timeoutMs: 60000 })
 ```
 
 Icons seen: `rocket`, `play`, `refresh`, `branch`, `close`, `check`.
+
+### Links from a panel
+
+Read in Orca 1.4.301's app bundle, not observed (issue #186) **[Verified]**:
+
+- A `Link` with `href` renders as a button that sends the host action `openExternal`, which ends in the host method `shell.openExternal`. That method accepts `http:`, `https:` and `mailto:` URLs up to 2048 characters, asks the person before a host the plugin was not allowed, limits how often it runs, then calls Electron's `shell.openExternal`: **always the system browser**. `Markdown` links open the same way.
+- Orca's **Link routing** setting (Settings → Browser, global key `openLinksInApp`, off by default) opens http(s) links in Orca's built-in browser. Only Orca's own views read it (terminal, chat, markdown, workspace references, checks); nothing on the plugin path above does. Related keys: `openLinksInAppModifierInverts` (hold Shift to invert) and `openLinksInAppInBackground`.
+- A plugin can't read Link routing: `settings.get` covers only the plugin's own settings, the API has no method for Orca's global settings and none that opens a URL in Orca's browser, and the CLI has no settings command. A `Press` handler gets no arguments, so no modifier keys either.
+- So Kickoff's task key (`<Link href={task.url}>`) and `★ Star on GitHub` open in the system browser whatever Link routing says. Kickoff keeps it that way rather than calling `orca tab create`, which would ignore the setting the other way round (`.out-of-scope/orca-browser-for-task-pages.md`). The fix belongs to Orca: [stablyai/orca#62922](https://github.com/stablyai/orca/issues/62922).
 
 ### Tests
 
@@ -561,6 +570,15 @@ To try this from Git Bash, set `MSYS_NO_PATHCONV=1`: otherwise MSYS turns an arg
 ### `orca worktree activate --worktree id:<id> --json`
 
 Shows the worktree in Orca **[Verified]** (help only, not run).
+
+### `orca tab create`
+
+`orca tab create [--url <url>] [--worktree <selector>] [--profile <id>] [--split <right|left|down|up>] [--headless] [--focus] [--json]` opens a tab of Orca's built-in browser **[Verified]** (`--help`, and read in Orca 1.4.301's app bundle; not run). Kickoff doesn't use it (issue #186, see [Links from a panel](#links-from-a-panel)).
+
+- It ignores Link routing (`openLinksInApp`): it always opens Orca's browser.
+- The tab opens behind the visible one; `--focus` shows it in its worktree without switching worktrees.
+- Without `--profile`, the desktop picks the repo's browser profile (`orca repo set --browser-profile`), else a profile per repo or worktree when Settings → Browser scopes profiles that way, else that host's profile for new tabs. Headless and paired-client paths use the default profile instead.
+- `--json` prints `{ "id", "ok": true, "result": { "browserPageId" }, "_meta": { "runtimeId" } }`; without it, `Created tab <browserPageId>`. The CLI waits up to 60 s.
 
 ### `orca reference`
 
