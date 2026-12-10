@@ -19,7 +19,8 @@ export type Task = {
   title: string
   /** Browser URL. */
   url: string
-  /** Plain text on GitHub and Jira, Linear Markdown on Linear; '' when none. */
+  /** Plain text on GitHub and Jira, Linear Markdown on Linear; '' when none. Cut to
+   *  MAX_DESCRIPTION characters, as `withCutDescription` (src/template.ts) says. */
   description: string
   /** As the tracker shows it. */
   status: string | null
