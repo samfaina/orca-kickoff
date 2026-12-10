@@ -141,12 +141,12 @@ test('run-here shows Run here and Start on every card, both outline with no tone
   assert.equal(shown.find({ type: 'Switch', label: 'New worktree' }), null)
 })
 
-test("run-here-started shows #42's card started, with its worktree and agent, then the template and agent Selects and Run here named after its worktree, and no Start", async () => {
+test("run-here-started shows #42's card started, with its worktree and agent, then the template Select and Run here named after its worktree, no Start, and its summary", async () => {
   const shown = await render('run-here-started')
   assert.ok(shown.find({ type: 'Link', text: 'issue-42-add-dark-mode-to-settings' }))
   assert.ok(shown.find({ text: 'Agent: claude' }))
   assert.ok(shown.find({ type: 'Select', label: 'Template for #42' }))
-  assert.ok(shown.find({ type: 'Select', label: 'Agent for #42' }))
+  assert.equal(shown.find({ type: 'Collapsible', testId: 'summary:#42' })?.label, 'Orca default (Claude)')
   const run = shown.find({ role: 'button', label: 'Run #42 here' })
   assert.equal(run?.props.tooltip, 'Run in issue-42-add-dark-mode-to-settings')
   assert.equal(run?.disabled, false)
@@ -156,20 +156,27 @@ test("run-here-started shows #42's card started, with its worktree and agent, th
   assert.ok(shown.find({ role: 'button', label: 'Start #41' }))
 })
 
-test("card-agent offers each card the agent Select on its template's Codex, with no None, and Run here; a card set to Claude keeps it, the template keeps Codex, and another template shows its own", async () => {
-  const shown = await render('card-agent')
-  const options = shown.find({ type: 'Select', label: 'Agent for #41' })?.props.options as { label: string }[]
-  assert.deepEqual(options.map((option) => option.label), ['Default', 'Claude', 'Codex', 'GitHub Copilot'])
-  assert.deepEqual(shown.findAll({ type: 'Select', label: /^Agent for #/ }).map((select) => select.props.value), ['codex', 'codex', 'codex'])
-  const runs = () => shown.findAll({ role: 'button', label: /^Run #\d+ here$/ }).map((button) => button.label)
-  assert.equal(runs().length, 3)
-  await shown.select({ type: 'Select', label: 'Agent for #41' }, 'claude')
-  assert.equal(runs().length, 3)
-  assert.ok(runs().includes('Run #41 here'))
+test("card-choice closes each card's summary of its template's Claude · Opus 5.5 · High, which opens onto the choice and its arguments; a card's own choice keeps Run here, and another template shows its own", async () => {
+  const shown = await render('card-choice')
+  const summaries = () => shown.findAll({ type: 'Collapsible' }).map((summary) => [summary.key, summary.label, summary.props.open])
+  assert.deepEqual(summaries(), [
+    ['summary:#42', 'Claude · Opus 5.5 · High', false],
+    ['summary:#41', 'Claude · Opus 5.5 · High', false],
+    ['summary:#39', 'Claude · Opus 5.5 · High', false]
+  ])
+  assert.equal(shown.find({ type: 'Select', label: /^Agent/ }), null)
+  await shown.toggle({ type: 'Collapsible', testId: 'summary:#41' })
+  assert.equal(shown.valueOf({ type: 'Select', testId: 'agent:#41' }), 'claude')
+  assert.equal(shown.valueOf({ type: 'Select', testId: 'model:#41' }), 'claude-opus-5-5')
+  assert.equal(shown.valueOf({ type: 'Select', testId: 'effort:#41' }), 'high')
+  assert.equal(shown.find({ type: 'CodeView', testId: 'launch:#41' })?.props.code, '--agent claude --model claude-opus-5-5 --effort high')
+  await shown.select({ type: 'Select', testId: 'model:#41' }, 'claude-sonnet-5-5')
+  assert.equal(shown.find({ type: 'Collapsible', testId: 'summary:#41' })?.label, 'Claude · Sonnet 5.5 · High')
+  assert.ok(shown.find({ role: 'button', label: 'Run #41 here' }))
   await shown.select({ type: 'Select', label: 'Template for #42' }, 'fix')
-  assert.equal(shown.valueOf({ type: 'Select', label: 'Agent for #42' }), 'orca-default')
+  assert.equal(shown.find({ type: 'Collapsible', testId: 'summary:#42' })?.label, 'Codex')
   await shown.press({ type: 'IconButton', label: 'Prompt templates' })
-  assert.equal(shown.valueOf({ type: 'Select', label: 'Agent' }), 'codex')
+  assert.equal(shown.valueOf({ type: 'Select', label: 'Model' }), 'claude-opus-5-5')
   assert.deepEqual(shown.errors, [])
   assert.deepEqual(shown.warnings, [])
 })

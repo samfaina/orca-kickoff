@@ -489,12 +489,16 @@ function assertProps(node: TreeSnapshot, expected: Record<string, unknown>): voi
 
 const badgesIn = (node: TreeSnapshot) => nodesIn(node, (inner) => inner.type === 'Badge').map((badge) => ({ text: wordsOf(badge), tone: badge.props?.tone }))
 
-test('a GitHub card without a worktree shows its key and whole title, then its labels, then Start', async () => {
+/** Whether `node` is the card's summary of the agent choice of the task `key`. */
+const isSummary = (node: TreeSnapshot, key: string) => node.type === 'Collapsible' && node.key === `summary:${key}`
+
+test('a GitHub card without a worktree shows its key and whole title, then its labels, then Start, then the summary of its agent choice', async () => {
   const title = 'Add dark mode to every settings page, including the ones nobody opens'
   const view = await show(ready([task('#42', { title, labels: ['ui', 'good first issue'] })]))
   const card = cardOf(view, '#42')
   assertProps(card, { border: true, radius: 'md', padding: 'sm', direction: 'column', gap: 'sm', shrink: false })
-  const [heading, meta, start, ...rest] = elementsIn(card)
+  const [heading, meta, start, summary, ...rest] = elementsIn(card)
+  assert.ok(isSummary(summary, '#42'))
   assert.equal(heading.type, 'Text')
   assert.equal(heading.props?.truncate, undefined)
   assert.equal(wordsOf(heading), `#42 ${title}`)
@@ -521,7 +525,7 @@ test('a Jira card without a worktree shows its status as an accent badge before 
 /** A started task's worktree, running `claude`. */
 const started = { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: 'claude', setup: SETUP }
 
-test('a card with a worktree shows its key and title, then the worktree as a truncated link, then its agent, then the launch row without Start', async () => {
+test('a card with a worktree shows its key and title, then the worktree as a truncated link, then its agent, then the launch row without Start, then the summary', async () => {
   const cases = [
     { key: '#42', list: ready([task('#42', { labels: ['ui'] })], { worktrees: { '#42': started } }) },
     {
@@ -532,7 +536,8 @@ test('a card with a worktree shows its key and title, then the worktree as a tru
   for (const { key, list } of cases) {
     const view = await show(list)
     const card = cardOf(view, key)
-    const [heading, name, agent, row, ...rest] = elementsIn(card)
+    const [heading, name, agent, row, summary, ...rest] = elementsIn(card)
+    assert.ok(isSummary(summary, key))
     assert.equal(wordsOf(heading), `${key} Task ${key}`)
     assert.equal(name.type, 'Text')
     assert.equal(name.props?.truncate, true)
@@ -564,7 +569,8 @@ const agentShown = (view: TestPanel, key: string) => lineShown(view, key, /^(Age
 
 test('a card without a worktree shows its assignee as a small muted line after its labels, before Start', async () => {
   const view = await show(ready([task('#42', { labels: ['ui'], assignees: ['octocat'] })]))
-  const [, meta, assignee, start, ...rest] = elementsIn(cardOf(view, '#42'))
+  const [, meta, assignee, start, summary, ...rest] = elementsIn(cardOf(view, '#42'))
+  assert.ok(isSummary(summary, '#42'))
   assert.deepEqual(badgesIn(meta), [{ text: 'ui', tone: undefined }])
   assert.equal(assignee.type, 'Text')
   assertProps(assignee, { size: 'sm', muted: true })
@@ -582,13 +588,13 @@ test('a card shows its assignee on GitHub and Jira, after the status and labels 
   const github = task('#42', { assignees: ['octocat'] })
   const jira = task('WEB-12', { tracker: 'jira', status: 'In Progress', assignees: ['Ana Example'] })
   const cases = [
-    { key: '#42', list: ready([github]), rows: ['#42 Task #42', 'Assignee: octocat', ''] },
-    { key: 'WEB-12', list: ready([jira], { provider: 'jira-twg' }), rows: ['WEB-12 Task WEB-12', 'In Progress', 'Assignee: Ana Example', ''] },
-    { key: '#42', list: ready([github], { worktrees: { '#42': started } }), rows: ['#42 Task #42', 'issue-42-add-dark-mode', 'Assignee: octocat', 'Agent: claude', ''] },
+    { key: '#42', list: ready([github]), rows: ['#42 Task #42', 'Assignee: octocat', '', ''] },
+    { key: 'WEB-12', list: ready([jira], { provider: 'jira-twg' }), rows: ['WEB-12 Task WEB-12', 'In Progress', 'Assignee: Ana Example', '', ''] },
+    { key: '#42', list: ready([github], { worktrees: { '#42': started } }), rows: ['#42 Task #42', 'issue-42-add-dark-mode', 'Assignee: octocat', 'Agent: claude', '', ''] },
     {
       key: 'WEB-12',
       list: ready([jira], { provider: 'jira-twg', worktrees: { 'WEB-12': started } }),
-      rows: ['WEB-12 Task WEB-12', 'issue-42-add-dark-mode', 'Assignee: Ana Example', 'Agent: claude', '']
+      rows: ['WEB-12 Task WEB-12', 'issue-42-add-dark-mode', 'Assignee: Ana Example', 'Agent: claude', '', '']
     }
   ]
   for (const { key, list, rows } of cases) {
@@ -609,8 +615,8 @@ test('a card without assignees has no assignee line, with or without a worktree'
 test('a card whose worktree runs no agent shows no agent line', async () => {
   const view = await show(ready([task('#42')], { worktrees: { '#42': { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: null, setup: SETUP } } }))
   assert.equal(agentShown(view, '#42'), null)
-  // The heading, the worktree, then the launch row.
-  assert.equal(elementsIn(cardOf(view, '#42')).length, 3)
+  // The heading, the worktree, the launch row, then the summary.
+  assert.equal(elementsIn(cardOf(view, '#42')).length, 4)
 })
 
 test('a card that can start ends its row with Run here, a terminal icon, then Start, a play icon, with no switch; both disabled without worktrees', async () => {
@@ -630,10 +636,9 @@ test('a card that can start ends its row with Run here, a terminal icon, then St
   assertProps(run, { variant: 'outline', tone: undefined })
   const [, startRow] = elementsIn(cardOf(view, '#42'))
   assertProps(startRow, { direction: 'row', align: 'center', justify: 'end', gap: 'xs' })
-  // With one template, the agent Select, 96 px wide, Run here, then Start, at the end of the row.
-  const [agentHolder, runHolder, startHolder, ...others] = elementsIn(startRow)
-  assertProps(agentHolder, { width: 96, shrink: false })
-  assert.deepEqual(nodesIn(agentHolder, (node) => node.type === 'Select').map((node) => node.props?.label), ['Agent for #42'])
+  // With one template, Run here, then Start, at the end of the row, and no agent Select.
+  const [runHolder, startHolder, ...others] = elementsIn(startRow)
+  assert.deepEqual(nodesIn(startRow, (node) => node.type === 'Select'), [])
   assertProps(runHolder, { shrink: false })
   assert.deepEqual(nodesIn(runHolder, (node) => node.type === 'IconButton').map((node) => node.key), ['run-here:#42'])
   assertProps(startHolder, { shrink: false })
@@ -1041,12 +1046,12 @@ test("the poll reads the agents again when the selected worktree moves to anothe
     const view = await mount(panel, { host })
     await tick(view)
     assert.equal(asked, 1)
-    assert.deepEqual(optionLabels(view, 'Agent for #7'), ['Default', 'Claude', 'Codex', 'Gemini'])
+    assert.deepEqual(await cardAgentLabels(view, '#7'), ['Orca default (Claude)', 'Claude', 'Codex', 'Gemini'])
 
     setup = 'setup-wsl'
     await tick(view)
     assert.equal(asked, 2)
-    assert.deepEqual(optionLabels(view, 'Agent for #7'), ['Default', 'Claude', 'Codex'])
+    assert.deepEqual(await cardAgentLabels(view, '#7'), ['Orca default (Codex)', 'Claude', 'Codex'])
     await tick(view)
     assert.equal(asked, 2)
   })
@@ -1127,10 +1132,8 @@ const storedProject = (host: MockHost) => {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function optionLabels(view: TestPanel, label: string): string[] {
-  const options = view.find({ type: 'Select', label })?.props.options as { label: string }[] | undefined
-  return (options ?? []).map((option) => option.label)
-}
+/** The labels of the options of the `Select` labelled `label` (`labelsOf`). */
+const optionLabels = (view: TestPanel, label: string): string[] => labelsOf(view, { type: 'Select', label })
 
 test('Project settings show the default template with "Manage templates" beside it, in the same row, and no agent choice', async () => {
   const { view } = await showWith({ 'tasks.load': ready([task('#42')]) })
@@ -1377,13 +1380,15 @@ function modelsByAgent(asked: { agent: string; setup: string }[] = [], codexMode
   }
 }
 
-const labelsOf = (view: TestPanel, select: { type: string; label: string }) =>
+/** The labels of the options of the `Select` that `select` finds. */
+const labelsOf = (view: TestPanel, select: TestQuery) =>
   ((view.find(select)?.props.options as { label: string }[] | undefined) ?? []).map((option) => option.label)
 
 test("a template's Model offers Default and the agent's models by label, and its Effort Default and the model's efforts, with the launch's arguments under them", async () => {
   const sonnetLow = withChoice(implement, { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'low' })
   const asked: { agent: string; setup: string }[] = []
-  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent(asked) }, stored({ templates: [sonnetLow] }))
+  // No card, whose summary reads its own models.
+  const { view } = await showWith({ 'tasks.load': ready([]), 'models.load': modelsByAgent(asked) }, stored({ templates: [sonnetLow] }))
   await view.press(promptTemplates)
   assert.deepEqual(asked, [{ agent: 'claude', setup: SETUP }])
   assert.equal(view.valueOf(modelSelect), 'claude-sonnet-5-5')
@@ -1501,9 +1506,10 @@ test('a template of OpenCode with a model shows its arguments, and says a Start 
 test('while the models load, Model and Effort are disabled at Default, and no launch arguments show', async () => {
   const sonnetLow = withChoice(implement, { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'low' })
   const answer = held()
+  // No card: one would read Claude's models before the view opens.
   const { view } = await showWith(
     {
-      'tasks.load': ready([task('#42')]),
+      'tasks.load': ready([]),
       'models.load': async () => {
         await answer.released
         return claudeModels
@@ -1558,8 +1564,9 @@ test("the launch's failure shows in place of its arguments when Orca has no defa
 
 test("the models of the template's agent are read each time the view opens and the agents are read again, and once for each agent chosen meanwhile", async () => {
   const asked: { agent: string; setup: string }[] = []
+  // No card, whose summary reads its own models.
   const { view } = await showWith(
-    { 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent(asked) },
+    { 'tasks.load': ready([]), 'models.load': modelsByAgent(asked) },
     stored({ templates: [withChoice(implement, { agent: 'claude' }), triage], defaultTemplateId: 't-impl' })
   )
   await view.press(promptTemplates)
@@ -1578,7 +1585,7 @@ test("the models of the template's agent are read each time the view opens and t
 
 test("a project stored with an agent shows it in its own templates' Agent, and the next save writes no project agent", async () => {
   const { view, host } = await showWith({ 'tasks.load': ready([task('#42')]) }, stored({ templates: [implement, triage], defaultTemplateId: 't-triage', agent: 'codex' }))
-  assert.equal(view.valueOf(cardAgent('#42')), 'codex')
+  assert.equal(summaryOf(view, '#42'), 'Codex')
   await view.press(promptTemplates)
   assert.equal(view.valueOf(agentSelect), 'codex')
   await view.select(templateSelect, 't-impl')
@@ -1691,14 +1698,12 @@ test('Start uses the template chosen on the card, or the default template when n
   assert.deepEqual(view.warnings, [])
 })
 
-test('with two templates, the template Select fills the Start row before the agent Select, 96 px wide, Run here and Start', async () => {
+test('with two templates, the template Select fills the Start row before Run here and Start, and the row has no agent Select', async () => {
   const { view } = await showWith({ 'tasks.load': ready([task('#42')]) }, twoTemplates)
   const [, startRow] = elementsIn(cardOf(view, '#42'))
-  const [select, agent, run, start, ...rest] = elementsIn(startRow)
+  const [select, run, start, ...rest] = elementsIn(startRow)
   assertProps(select, { grow: true, minWidth: 0 })
-  assert.deepEqual(nodesIn(select, (node) => node.type === 'Select').map((node) => node.props?.label), ['Template for #42'])
-  assertProps(agent, { width: 96, shrink: false })
-  assert.deepEqual(nodesIn(agent, (node) => node.type === 'Select').map((node) => node.props?.label), ['Agent for #42'])
+  assert.deepEqual(nodesIn(startRow, (node) => node.type === 'Select').map((node) => node.props?.label), ['Template for #42'])
   assertProps(run, { shrink: false })
   assert.equal(nodesIn(run, (node) => node.key === 'run-here:#42').length, 1)
   assertProps(start, { shrink: false })
@@ -1718,32 +1723,97 @@ test('with one template, cards show no template Select', async () => {
 const startButton = (key: string) => ({ testId: `start:${key}` })
 const runHereButton = (key: string) => ({ testId: `run-here:${key}` })
 
-/** The card's agent Select of a task. */
-const cardAgent = (key: string) => ({ type: 'Select', label: `Agent for ${key}` })
-
 /** The web project with the initial template, `agent` its agent choice. */
-const initialWith = (agent: string) => stored({ templates: [{ id: 'default', name: 'Default', text: 'Complete {{task_key}}: {{task_url}}', agent: { agent } }] })
+const initialWith = (agent: string) => initialWithChoice({ agent })
 
-test("with two or more available agents, the card offers an agent Select with short labels, starting at its template's agent choice", async () => {
-  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('codex') }, initialWith('gemini'))
+/** The web project with the initial template, `choice` its agent choice, none when undefined. */
+const initialWithChoice = (choice: Record<string, string> | undefined) =>
+  stored({ templates: [{ id: 'default', name: 'Default', text: 'Complete {{task_key}}: {{task_url}}', ...(choice ? { agent: choice } : {}) }] })
+
+/** The card's collapsible summary of its agent choice, and the Agent, Model and Effort `Select`s and
+ *  launch arguments it opens onto. */
+const cardSummary = (key: string) => ({ type: 'Collapsible', testId: `summary:${key}` })
+const cardAgent = (key: string) => ({ type: 'Select', testId: `agent:${key}` })
+const cardModel = (key: string) => ({ type: 'Select', testId: `model:${key}` })
+const cardEffort = (key: string) => ({ type: 'Select', testId: `effort:${key}` })
+const cardLaunch = (key: string) => ({ type: 'CodeView', testId: `launch:${key}` })
+
+/** The title of the card's summary, null without one. */
+const summaryOf = (view: TestPanel, key: string) => view.find(cardSummary(key))?.label ?? null
+
+/** Opens the card's summary, unless it is open. */
+async function openSummary(view: TestPanel, key: string): Promise<void> {
+  if (view.valueOf(cardSummary(key)) !== true) await view.toggle(cardSummary(key))
+}
+
+/** The labels of the card's Agent options, opening its summary first. */
+async function cardAgentLabels(view: TestPanel, key: string): Promise<string[]> {
+  await openSummary(view, key)
+  return labelsOf(view, cardAgent(key))
+}
+
+/** Chooses `value` in the card's Agent, Model or Effort, opening its summary first. */
+async function chooseOnCard(view: TestPanel, part: 'agent' | 'model' | 'effort', key: string, value: string): Promise<void> {
+  await openSummary(view, key)
+  await view.select({ type: 'Select', testId: `${part}:${key}` }, value)
+}
+
+test("the card's summary names the agent, or Orca's default with the agent Orca marks default, then the model's and the effort's labels when named", async () => {
+  const cases: [Record<string, string> | undefined, SetupAgentsResult, string][] = [
+    [undefined, availableAgents('claude'), 'Orca default (Claude)'],
+    [{ agent: 'orca-default' }, availableAgents('codex'), 'Orca default (Codex)'],
+    [undefined, availableAgents(null), 'Orca default (not set)'],
+    [{ agent: 'codex' }, availableAgents(), 'Codex'],
+    [{ agent: 'claude', model: 'claude-opus-5-5' }, availableAgents(), 'Claude · Opus 5.5'],
+    [{ agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }, availableAgents(), 'Claude · Opus 5.5 · High'],
+    [{ agent: 'claude', model: 'claude-haiku-5-5', effort: 'low' }, availableAgents(), 'Claude · Haiku 5.5 · low'],
+    [{ agent: 'claude', model: 'claude-ghost', effort: 'high' }, availableAgents(), 'Claude · claude-ghost · high'],
+    [{ agent: 'opencode', model: 'opencode/example-free' }, availableAgents(), 'opencode · opencode/example-free']
+  ]
+  for (const [choice, agents, summary] of cases) {
+    const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': agents, 'models.load': modelsByAgent() }, initialWithChoice(choice))
+    assert.equal(summaryOf(view, '#42'), summary, JSON.stringify(choice))
+    // Closed: the choices it holds don't show.
+    assert.equal(view.valueOf(cardSummary('#42')), false)
+    assert.equal(view.find(cardAgent('#42')), null)
+    assert.deepEqual(view.warnings, [])
+    await view.unmount()
+  }
+})
+
+test("the card's summary opens onto its Agent, Model and Effort with their labels, starting at its template's agent choice, and the launch arguments under them", async () => {
+  const strong = { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('codex'), 'models.load': modelsByAgent() }, initialWithChoice(strong))
+  await view.toggle(cardSummary('#42'))
+  assert.equal(view.valueOf(cardSummary('#42')), true)
   assert.deepEqual(view.find(cardAgent('#42'))?.props.options, [
-    { value: 'orca-default', label: 'Default' },
+    { value: 'orca-default', label: 'Orca default (Codex)' },
     { value: 'claude', label: 'Claude' },
     { value: 'codex', label: 'Codex' },
     { value: 'gemini', label: 'Gemini' }
   ])
-  assert.equal(view.valueOf(cardAgent('#42')), 'gemini')
-  assertProps(view.find(cardAgent('#42'))!, { labelHidden: true })
-  await view.unmount()
-
-  const unset = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('claude', ['claude', 'codex']) })
-  assert.equal(unset.view.valueOf(cardAgent('#42')), 'orca-default')
-  assert.deepEqual(optionLabels(unset.view, 'Agent for #42'), ['Default', 'Claude', 'Codex'])
+  assert.equal(view.valueOf(cardAgent('#42')), 'claude')
+  assert.equal(view.valueOf(cardModel('#42')), 'claude-opus-5-5')
+  assert.deepEqual(labelsOf(view, cardModel('#42')), ['Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5'])
+  assert.equal(view.valueOf(cardEffort('#42')), 'high')
+  assert.deepEqual(labelsOf(view, cardEffort('#42')), ['Default', 'Low', 'High', 'Max'])
+  assertProps(view.find(cardLaunch('#42'))!, { language: 'shell', wrap: true, label: 'Launch arguments', code: '--agent claude --model claude-opus-5-5 --effort high' })
+  const [summary] = nodesIn(cardOf(view, '#42'), (node) => isSummary(node, '#42'))
+  assert.deepEqual(
+    nodesIn(summary, (node) => ['Select', 'CodeView'].includes(node.type)).map((node) => [node.props?.label, node.props?.labelHidden]),
+    [['Agent', undefined], ['Model', undefined], ['Effort', undefined], ['Launch arguments', undefined]]
+  )
+  await view.toggle(cardSummary('#42'))
+  assert.equal(view.find(cardAgent('#42')), null)
+  assert.deepEqual(view.warnings, [])
 })
 
-test("with fewer than two available agents, or when Orca's agents can't be read, the card offers no agent Select", async () => {
+test("the card shows its summary with any available agent, one included, and none when Orca's agents can't be read or are none", async () => {
+  const one = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': availableAgents('claude', ['claude']) }, initialWith('codex'))
+  assert.equal(summaryOf(one.view, '#42'), 'codex')
+  assert.deepEqual(await cardAgentLabels(one.view, '#42'), ['Orca default (Claude)', 'Claude', 'codex (not available)'])
+  await one.view.unmount()
   const lists: MockRequests['agents.load'][] = [
-    availableAgents('claude', ['claude']),
     availableAgents(null, []),
     { kind: 'error', message: 'orca failed: Unknown command.' },
     () => {
@@ -1753,9 +1823,236 @@ test("with fewer than two available agents, or when Orca's agents can't be read,
   for (const agents of lists) {
     const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'agents.load': agents }, initialWith('codex'))
     assert.ok(view.find(startButton('#42')))
-    assert.equal(view.find(cardAgent('#42')), null)
+    assert.equal(view.find(cardSummary('#42')), null)
     await view.unmount()
   }
+})
+
+test('a card opened stays open through a reload and Load more while the panel is open, other cards stay closed, and a panel opened again starts closed', async () => {
+  const requests: MockRequests = {
+    'tasks.load': ({ cursor }: { cursor?: string }) => (cursor ? ready([task('#3')]) : ready([task('#1'), task('#2')], { nextCursor: 'cursor-2' }))
+  }
+  const { view } = await showWith(requests)
+  await view.toggle(cardSummary('#1'))
+  await view.press({ type: 'IconButton', label: 'Reload tasks' })
+  assert.equal(view.valueOf(cardSummary('#1')), true)
+  await view.press({ type: 'Button', text: /· Load more$/ })
+  assert.equal(view.valueOf(cardSummary('#1')), true)
+  assert.equal(view.valueOf(cardSummary('#2')), false)
+  assert.equal(view.valueOf(cardSummary('#3')), false)
+  await view.toggle(cardSummary('#1'))
+  assert.equal(view.valueOf(cardSummary('#1')), false)
+  await view.toggle(cardSummary('#2'))
+  await view.unmount()
+  const again = await showWith(requests)
+  assert.equal(again.view.valueOf(cardSummary('#2')), false)
+})
+
+test("on a card, another agent sets the model and the effort back to Default, and a model without the chosen effort sets the effort back, one with it keeps it", async () => {
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent() }, initialWith('claude'))
+  await openSummary(view, '#42')
+  await view.select(cardModel('#42'), 'claude-opus-5-5')
+  await view.select(cardEffort('#42'), 'max')
+  assert.equal(summaryOf(view, '#42'), 'Claude · Opus 5.5 · Max')
+  assert.equal(view.find(cardLaunch('#42'))?.props.code, '--agent claude --model claude-opus-5-5 --effort max')
+  await view.select(cardModel('#42'), 'claude-sonnet-5-5')
+  assert.equal(view.valueOf(cardEffort('#42')), DEFAULT)
+  await view.select(cardEffort('#42'), 'high')
+  await view.select(cardModel('#42'), 'claude-opus-5-5')
+  assert.equal(view.valueOf(cardEffort('#42')), 'high')
+  await view.select(cardAgent('#42'), 'codex')
+  assert.equal(view.valueOf(cardModel('#42')), DEFAULT)
+  assert.equal(view.valueOf(cardEffort('#42')), DEFAULT)
+  assert.deepEqual(labelsOf(view, cardModel('#42')), ['Default', 'GPT-6'])
+  assert.equal(summaryOf(view, '#42'), 'Codex')
+  await view.select(cardModel('#42'), 'gpt-6')
+  await view.select(cardModel('#42'), DEFAULT)
+  assert.equal(view.valueOf(cardEffort('#42')), DEFAULT)
+  assert.deepEqual(labelsOf(view, cardEffort('#42')), ['Default'])
+  assert.equal(view.find(cardLaunch('#42'))?.props.code, '--agent codex')
+})
+
+test("a card's whole choice is the agent of its Start and Run here, the template's own choice again leaves it to the template, and a template change drops it", async () => {
+  const starts: { templateId: string; agent?: AgentChoice }[] = []
+  const runs: { agent?: AgentChoice }[] = []
+  const { view } = await showWith(
+    {
+      'tasks.load': ready([task('#42'), task('#7')]),
+      'models.load': modelsByAgent(),
+      'task.start': (input) => (starts.push(input), { ok: true, underWay: true }),
+      'task.runHere': (input) => (runs.push(input), { ok: true })
+    },
+    stored({ templates: [withChoice(implement, { agent: 'claude', model: 'claude-opus-5-5' }), withChoice(triage, { agent: 'codex' })], defaultTemplateId: 't-impl' })
+  )
+  await openSummary(view, '#42')
+  assert.equal(summaryOf(view, '#42'), 'Claude · Opus 5.5')
+  await view.select(cardEffort('#42'), 'high')
+  await view.press(runHereButton('#42'))
+  // The template's own choice again: the worker launches the template's.
+  await view.select(cardEffort('#42'), DEFAULT)
+  await view.press(runHereButton('#42'))
+  await view.select(cardModel('#42'), 'claude-sonnet-5-5')
+  await view.select(cardEffort('#42'), 'low')
+  await view.select(cardTemplate('#42'), 't-triage')
+  assert.equal(summaryOf(view, '#42'), 'Codex')
+  await view.select(cardTemplate('#42'), 't-impl')
+  assert.equal(summaryOf(view, '#42'), 'Claude · Opus 5.5')
+  await view.select(cardModel('#42'), 'claude-sonnet-5-5')
+  await view.select(cardEffort('#42'), 'low')
+  await view.press(startButton('#42'))
+  await view.press(startButton('#7'))
+  assert.deepEqual(runs.map((run) => run.agent), [{ agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }, undefined])
+  assert.deepEqual(starts.map(({ templateId, agent }) => [templateId, agent]), [
+    ['t-impl', { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'low' }],
+    ['t-impl', undefined]
+  ])
+})
+
+test("a card's Model and Effort are hidden for an agent that takes no model, and disabled at Default while its models load", async () => {
+  const answer = held()
+  const { view } = await showWith(
+    {
+      'tasks.load': ready([task('#42')]),
+      'agents.load': availableAgents('claude', ['claude', 'opencode']),
+      'models.load': async (input: { agent: string }) => {
+        if (input.agent !== 'claude') return { kind: 'none' }
+        await answer.released
+        return claudeModels
+      }
+    },
+    initialWith('opencode')
+  )
+  await openSummary(view, '#42')
+  assert.equal(view.find(cardModel('#42')), null)
+  assert.equal(view.find(cardEffort('#42')), null)
+  assert.equal(view.find(cardLaunch('#42'))?.props.code, '--agent opencode')
+  const choosing = view.select(cardAgent('#42'), 'claude')
+  await drawn(view, cardModel('#42'))
+  assertProps(view.find(cardModel('#42'))!, { value: DEFAULT, disabled: true })
+  assertProps(view.find(cardEffort('#42'))!, { value: DEFAULT, disabled: true })
+  answer.release()
+  await choosing
+  await view.settled()
+  assert.equal(view.find(cardModel('#42'))?.props.disabled, false)
+  assert.deepEqual(labelsOf(view, cardModel('#42')), ['Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5'])
+})
+
+test("a card shows the failure in place of the arguments for a model or an effort that isn't available, and a Start of OpenCode with a model warns", async () => {
+  const { view } = await showWith(
+    { 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent() },
+    initialWithChoice({ agent: 'claude', model: 'claude-ghost', effort: 'high' })
+  )
+  await openSummary(view, '#42')
+  assert.deepEqual(labelsOf(view, cardModel('#42')), ['Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'claude-ghost (not available)'])
+  assert.equal(view.find(cardLaunch('#42')), null)
+  assert.equal(
+    view.find({ type: 'Text', text: "claude-ghost isn't available for claude: choose another model on the task's card or in the prompt template." })?.props.tone,
+    'danger'
+  )
+  await view.select(cardModel('#42'), 'claude-sonnet-5-5')
+  assert.equal(view.find(cardLaunch('#42'))?.props.code, '--agent claude --model claude-sonnet-5-5 --effort high')
+  await view.unmount()
+
+  const opus = await showWith(
+    { 'tasks.load': ready([task('#42')]), 'models.load': modelsByAgent() },
+    initialWithChoice({ agent: 'claude', model: 'claude-haiku-5-5', effort: 'low' })
+  )
+  await openSummary(opus.view, '#42')
+  assert.equal(
+    opus.view.find({ type: 'Text', text: "low isn't available for claude-haiku-5-5: choose another effort on the task's card or in the prompt template." })?.props.tone,
+    'danger'
+  )
+  await opus.view.unmount()
+
+  // A started card only runs here, which takes OpenCode's model: only the card not started warns.
+  const opencodeModels: ModelsResult = { kind: 'ready', models: [{ id: 'opencode/example-free', label: 'Example Free', efforts: [] }] }
+  const opencode = await showWith(
+    {
+      'tasks.load': ready([task('#42'), task('#7')], { worktrees: { '#7': { ...started, agent: null } } }),
+      'agents.load': availableAgents('claude', ['claude', 'opencode']),
+      'models.load': () => opencodeModels
+    },
+    initialWithChoice({ agent: 'opencode', model: 'opencode/example-free' })
+  )
+  await openSummary(opencode.view, '#42')
+  await openSummary(opencode.view, '#7')
+  assert.equal(opencode.view.find(cardLaunch('#42'))?.props.code, '--agent opencode --model opencode/example-free')
+  assert.equal(opencode.view.find(cardLaunch('#7'))?.props.code, '--agent opencode --model opencode/example-free')
+  const warnings = opencode.view.findAll({ type: 'Text', text: "OpenCode can't take a model when Orca creates the worktree: choose Default, or start the task and then Run here." })
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].props.tone, 'warning')
+  assert.ok(warnings[0].path.includes('summary:#42'))
+})
+
+test('the panel reads the models once per setup and agent the cards need, none for Orca default, again with the agents, and for a card a Load more or a choice brings', async () => {
+  const asked: { agent: string; setup: string }[] = []
+  // The second page brings #9, started in the WSL setup.
+  const inWsl = { '#9': { worktreeId: 'r9::/wsl/web-9', name: 'issue-9', agent: null, setup: 'setup-wsl' } }
+  const { view } = await showWith(
+    {
+      'tasks.load': ({ cursor }: { cursor?: string }) =>
+        cursor ? ready([task('#9')], { worktrees: inWsl }) : ready([task('#42'), task('#7'), task('#8')], { nextCursor: 'cursor-2', worktrees: inWsl }),
+      'agents.load': twoSetups(agentList('codex', ['claude', 'codex'])),
+      'models.load': modelsByAgent(asked)
+    },
+    initialWith('claude')
+  )
+  const pairs = () => asked.map(({ setup, agent }) => `${setup} ${agent}`)
+  assert.deepEqual(pairs(), [`${SETUP} claude`])
+  await chooseOnCard(view, 'agent', '#7', 'codex')
+  await chooseOnCard(view, 'agent', '#8', 'codex')
+  await chooseOnCard(view, 'agent', '#42', 'orca-default')
+  assert.deepEqual(pairs(), [`${SETUP} claude`, `${SETUP} codex`])
+  await view.press({ type: 'Button', text: /· Load more$/ })
+  assert.deepEqual(pairs(), [`${SETUP} claude`, `${SETUP} codex`, 'setup-wsl claude'])
+  assert.equal(summaryOf(view, '#9'), 'Claude')
+  // Read again with the agents: the first page alone, where #42 is on Orca default.
+  asked.length = 0
+  await view.press({ type: 'IconButton', label: 'Reload tasks' })
+  assert.deepEqual(pairs(), [`${SETUP} codex`])
+})
+
+test('the panel reads no models for a card the text filter hides', async () => {
+  const asked: string[] = []
+  const { view } = await showWith(
+    {
+      'tasks.load': ready([task('#42', { title: 'Dark mode' }), task('#7')]),
+      'models.load': (input: { agent: string; setup: string }) => (asked.push(input.agent), modelsByAgent()(input))
+    },
+    stored({ templates: [withChoice(implement, { agent: 'claude' }), withChoice(triage, { agent: 'codex' })], defaultTemplateId: 't-impl' })
+  )
+  await chooseOnCard(view, 'agent', '#7', 'gemini')
+  await view.type(searchField, 'dark')
+  asked.length = 0
+  // Only #42 shows, on its template's Claude: #7's Gemini isn't read again.
+  await view.press({ type: 'IconButton', label: 'Reload tasks' })
+  assert.deepEqual(asked, ['claude'])
+  await view.select(cardTemplate('#42'), 't-triage')
+  assert.deepEqual(asked, ['claude', 'codex'])
+  await view.type(searchField, '', { replace: true })
+  // Gemini's models were kept from before, so #7 needs no read.
+  assert.deepEqual(asked, ['claude', 'codex'])
+  assert.equal(summaryOf(view, '#7'), 'Gemini')
+})
+
+test('a card that Load more brings while the text filter hides it gets its models once the filter shows it', async () => {
+  const asked: string[] = []
+  const inWsl = { '#9': { worktreeId: 'r9::/wsl/web-9', name: 'issue-9', agent: null, setup: 'setup-wsl' } }
+  const { view } = await showWith(
+    {
+      'tasks.load': ({ cursor }: { cursor?: string }) =>
+        cursor ? ready([task('#9')], { worktrees: inWsl }) : ready([task('#42', { title: 'Dark mode' })], { nextCursor: 'cursor-2', worktrees: inWsl }),
+      'agents.load': twoSetups(agentList('claude', ['claude', 'codex'])),
+      'models.load': (input: { agent: string; setup: string }) => (asked.push(`${input.setup} ${input.agent}`), modelsByAgent()(input))
+    },
+    initialWith('claude')
+  )
+  await view.type(searchField, 'dark')
+  await view.press({ type: 'Button', text: /· Load more$/ })
+  assert.deepEqual(asked, [`${SETUP} claude`])
+  await view.type(searchField, '', { replace: true })
+  assert.deepEqual(asked, [`${SETUP} claude`, 'setup-wsl claude'])
+  assert.equal(summaryOf(view, '#9'), 'Claude')
 })
 
 /** `agents.load` with the selected worktree in `SETUP`, where Claude, Codex and Gemini are available,
@@ -1769,23 +2066,25 @@ const startedInWsl = ready([task('#42'), task('#7')], {
 
 test("a started card offers the agents of its task worktree's project host setup, and a card not started those of the selected worktree's", async () => {
   const { view } = await showWith({ 'tasks.load': startedInWsl, 'agents.load': twoSetups(agentList('codex', ['claude', 'codex'])) })
-  assert.deepEqual(optionLabels(view, 'Agent for #42'), ['Default', 'Claude', 'Codex'])
-  assert.deepEqual(optionLabels(view, 'Agent for #7'), ['Default', 'Claude', 'Codex', 'Gemini'])
+  assert.equal(summaryOf(view, '#42'), 'Orca default (Codex)')
+  assert.equal(summaryOf(view, '#7'), 'Orca default (Claude)')
+  assert.deepEqual(await cardAgentLabels(view, '#42'), ['Orca default (Codex)', 'Claude', 'Codex'])
+  assert.deepEqual(await cardAgentLabels(view, '#7'), ['Orca default (Claude)', 'Claude', 'Codex', 'Gemini'])
   await view.press(promptTemplates)
   assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Codex', 'Gemini'])
 })
 
-test("a started card offers no agent Select when its setup has fewer than two agents, or none read, whatever the selected worktree's setup has", async () => {
-  const lists: AgentsResult[] = [agentList(null, []), agentList('claude', ['claude']), { kind: 'error', message: 'orca failed: Unknown command.' }]
+test("a started card shows no summary when its setup's agents are none, or none read, whatever the selected worktree's setup has", async () => {
+  const lists: AgentsResult[] = [agentList(null, []), { kind: 'error', message: 'orca failed: Unknown command.' }]
   for (const wslAgents of lists) {
     const { view } = await showWith({ 'tasks.load': startedInWsl, 'agents.load': twoSetups(wslAgents) })
     assert.ok(view.find(runHereButton('#42')))
-    assert.equal(view.find(cardAgent('#42')), null)
-    assert.ok(view.find(cardAgent('#7')))
+    assert.equal(view.find(cardSummary('#42')), null)
+    assert.ok(view.find(cardSummary('#7')))
     await view.unmount()
   }
   const unread = await showWith({ 'tasks.load': startedInWsl, 'agents.load': availableAgents() })
-  assert.equal(unread.view.find(cardAgent('#42')), null)
+  assert.equal(unread.view.find(cardSummary('#42')), null)
 })
 
 test("Run here launches the agent chosen on each card among the agents of the setup it launches in", async () => {
@@ -1794,8 +2093,8 @@ test("Run here launches the agent chosen on each card among the agents of the se
     { 'tasks.load': startedInWsl, 'agents.load': twoSetups(agentList('codex', ['claude', 'codex'])), 'task.runHere': (input) => (runs.push(input), { ok: true }) },
     initialWith('claude')
   )
-  await view.select(cardAgent('#42'), 'codex')
-  await view.select(cardAgent('#7'), 'gemini')
+  await chooseOnCard(view, 'agent', '#42', 'codex')
+  await chooseOnCard(view, 'agent', '#7', 'gemini')
   await view.press(runHereButton('#42'))
   await view.press(runHereButton('#7'))
   assert.deepEqual(runs.map((run) => run.agent), [{ agent: 'codex' }, { agent: 'gemini' }])
@@ -1819,15 +2118,21 @@ test('Start and Run here of a task with a long description send it cut to MAX_DE
   )
 })
 
-test("a template agent that isn't available gives the card's Select an option labelled by its id, where it starts; another can be chosen", async () => {
+test("a template agent that isn't available gives the card's Agent an option marked so, where it starts, and a failure in place of the arguments; another can be chosen", async () => {
   const starts: { agent?: AgentChoice }[] = []
   const { view } = await showWith(
     { 'tasks.load': ready([task('#42')]), 'task.start': (input) => (starts.push(input), { ok: true, underWay: true }) },
     initialWith('opencode')
   )
-  assert.deepEqual(optionLabels(view, 'Agent for #42'), ['Default', 'Claude', 'Codex', 'Gemini', 'opencode'])
+  assert.deepEqual(await cardAgentLabels(view, '#42'), ['Orca default (Claude)', 'Claude', 'Codex', 'Gemini', 'opencode (not available)'])
   assert.equal(view.valueOf(cardAgent('#42')), 'opencode')
+  assert.equal(view.find(cardLaunch('#42')), null)
+  assert.equal(
+    view.find({ type: 'Text', text: "opencode isn't available in Orca: choose another agent on the task's card or in the prompt template." })?.props.tone,
+    'danger'
+  )
   await view.select(cardAgent('#42'), 'codex')
+  assert.equal(view.find(cardLaunch('#42'))?.props.code, '--agent codex')
   assert.equal(view.valueOf(cardAgent('#42')), 'codex')
   await view.press(startButton('#42'))
   assert.deepEqual(starts[0].agent, { agent: 'codex' })
@@ -1845,7 +2150,7 @@ test("Start and Run here launch the agent chosen on the card, other cards their 
     },
     storage
   )
-  await view.select(cardAgent('#42'), 'gemini')
+  await chooseOnCard(view, 'agent', '#42', 'gemini')
   await view.press(runHereButton('#42'))
   await view.press(runHereButton('#7'))
   await view.press(startButton('#42'))
@@ -1868,7 +2173,7 @@ test("the card's agent stays after a Run here, and falls back to its template's 
     'task.runHere': (input) => (runs.push(input), { ok: true })
   }
   const { view } = await showWith(requests, initialWith('claude'))
-  await view.select(cardAgent('#42'), 'codex')
+  await chooseOnCard(view, 'agent', '#42', 'codex')
   await view.press(runHereButton('#42'))
   assert.equal(view.valueOf(cardAgent('#42')), 'codex')
   await view.press(runHereButton('#42'))
@@ -1893,7 +2198,8 @@ test("the card's agent stays after a Run here, and falls back to its template's 
   await view.select(cardAgent('#42'), 'gemini')
   await view.unmount()
   const again = await showWith(requests, initialWith('claude'))
-  assert.equal(again.view.valueOf(cardAgent('#42')), 'claude')
+  assert.equal(summaryOf(again.view, '#42'), 'Claude')
+  assert.equal(again.view.valueOf(cardSummary('#42')), false)
 })
 
 test("a card starts at its chosen template's agent choice, and choosing another template drops the agent chosen on the card", async () => {
@@ -1902,6 +2208,7 @@ test("a card starts at its chosen template's agent choice, and choosing another 
     { 'tasks.load': ready([task('#42'), task('#7')]), 'task.start': (input) => (starts.push(input), { ok: true, underWay: true }) },
     stored({ templates: [withChoice(implement, { agent: 'codex' }), withChoice(triage, { agent: 'gemini' })], defaultTemplateId: 't-impl' })
   )
+  await openSummary(view, '#42')
   assert.equal(view.valueOf(cardAgent('#42')), 'codex')
   await view.select(cardTemplate('#42'), 't-triage')
   assert.equal(view.valueOf(cardAgent('#42')), 'gemini')
@@ -1912,7 +2219,7 @@ test("a card starts at its chosen template's agent choice, and choosing another 
   await view.select(cardTemplate('#42'), 't-triage')
   assert.equal(view.valueOf(cardAgent('#42')), 'gemini')
   // Another card keeps its own.
-  await view.select(cardAgent('#7'), 'claude')
+  await chooseOnCard(view, 'agent', '#7', 'claude')
   await view.press(startButton('#42'))
   await view.press(startButton('#7'))
   assert.deepEqual(starts.map(({ templateId, agent }) => [templateId, agent]), [['t-triage', undefined], ['t-impl', { agent: 'claude' }]])
@@ -1924,7 +2231,7 @@ test("the agent chosen on a card is dropped when its template changes without ch
     { 'tasks.load': ready([task('#42')]), 'task.start': (input) => (starts.push(input), { ok: true, underWay: true }) },
     stored({ templates: [withChoice(implement, { agent: 'codex' }), withChoice(triage, { agent: 'gemini' })], defaultTemplateId: 't-impl' })
   )
-  await view.select(cardAgent('#42'), 'claude')
+  await chooseOnCard(view, 'agent', '#42', 'claude')
   await view.press(gear)
   await view.select({ type: 'Select', label: 'Default template' }, 't-triage')
   await view.press({ type: 'Button', text: 'Done' })
@@ -1939,6 +2246,7 @@ test('every card that offers Start offers Run here, whatever agent is chosen on 
     { 'tasks.load': ready([task('#42'), task('#7')]), 'task.runHere': (input) => (runs.push(input), { ok: true }) },
     stored({ agent: 'none' })
   )
+  await openSummary(view, '#42')
   assert.equal(view.valueOf(cardAgent('#42')), 'orca-default')
   assert.ok(view.find(runHereButton('#42')) && view.find(runHereButton('#7')))
   await view.select(cardAgent('#42'), 'codex')
@@ -2117,15 +2425,15 @@ test("a Run here the worker doesn't answer says so on the card", async () => {
   assert.ok(view.find({ type: 'Text', text: "Kickoff's worker didn't answer (timeout). Look in Orca whether an agent started for #42." }))
 })
 
-test("a started task's card keeps its worktree and agent, then a row of the template Select, the agent Select and Run here, named after its worktree, and no Start", async () => {
+test("a started task's card keeps its worktree and agent, then a row of the template Select and Run here, named after its worktree, and no Start, then the summary", async () => {
   const { view } = await showWith({ 'tasks.load': ready([task('#42')], { worktrees: { '#42': started } }) }, twoTemplates)
-  const [, worktree, agent, row, ...rest] = elementsIn(cardOf(view, '#42'))
+  const [, worktree, agent, row, summary, ...rest] = elementsIn(cardOf(view, '#42'))
   assert.deepEqual(nodesIn(worktree, (node) => node.type === 'Link').map(wordsOf), ['issue-42-add-dark-mode'])
   assert.equal(wordsOf(agent), 'Agent: claude')
   assertProps(row, { direction: 'row', align: 'center', justify: 'end', gap: 'xs' })
-  const [select, agentHolder, run, ...others] = elementsIn(row)
+  assert.ok(isSummary(summary, '#42'))
+  const [select, run, ...others] = elementsIn(row)
   assert.deepEqual(nodesIn(select, (node) => node.type === 'Select').map((node) => node.props?.label), ['Template for #42'])
-  assert.deepEqual(nodesIn(agentHolder, (node) => node.type === 'Select').map((node) => node.props?.label), ['Agent for #42'])
   assert.equal(nodesIn(run, (node) => node.key === 'run-here:#42').length, 1)
   assert.deepEqual(others, [])
   assert.deepEqual(rest, [])
@@ -2141,7 +2449,7 @@ test("Run here on a started task's card asks for a run in the task worktree it s
     twoTemplates
   )
   await view.select(cardTemplate('#42'), 't-impl')
-  await view.select(cardAgent('#42'), 'codex')
+  await chooseOnCard(view, 'agent', '#42', 'codex')
   await view.press(runHereButton('#42'))
   await view.press(runHereButton('#7'))
   assert.deepEqual(runs, [
@@ -3526,7 +3834,7 @@ test("a task worktree read again in a setup whose agents weren't read makes the 
   worktrees = inWsl
   await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
   assert.equal(asked, before + 1)
-  assert.deepEqual(optionLabels(view, 'Agent for #42'), ['Default', 'Claude', 'Codex'])
+  assert.deepEqual(await cardAgentLabels(view, '#42'), ['Orca default (Codex)', 'Claude', 'Codex'])
 })
 
 test('a list asked for before a Start went under way, and answered after, keeps its spinner', async () => {
@@ -5051,8 +5359,11 @@ test('"Filters", open at first, holds the filter row and Search tasks, with its 
   assert.deepEqual(filtersParts(view), ['Stack', 'Stack'])
   assert.equal(view.find(filtersToggle)?.props.variant, 'ghost')
   assert.equal(view.find(filtersToggle)?.props.size, 'sm')
-  // No Collapsible: it would indent what it holds.
-  assert.equal(view.find({ type: 'Collapsible' }), null)
+  // No Collapsible: it would indent what it holds. The cards' summaries are the only ones.
+  assert.deepEqual(
+    view.findAll({ type: 'Collapsible' }).map((element) => element.key),
+    view.findAll({ type: 'Link', text: /^WEB-/ }).map((element) => `summary:${element.text}`)
+  )
   await view.type(searchField, 'dark')
   assert.deepEqual(controlsInFilters(view), [
     'Button Filters',
