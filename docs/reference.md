@@ -626,6 +626,10 @@ Shows the worktree in Orca **[Verified]** (help only, not run).
 `orca agent models --agent <id> [--worktree <selector>] [--json]` lists the models an agent can be given at launch with `--model`, and the efforts of each model **[Verified]** (`--help` and runs, Orca 1.4.304). Facts marked "bundle" were read in Orca 1.4.304's app bundle.
 
 - **Oldest Orca.** `src/cli/agents/agent-models.ts` is in the `v1.4.288` tag and not in `v1.4.287` (S) **[Verified]**. The `--model` and `--effort` flags of `agent launch` and `worktree create` are older: `src/cli/specs/agent-launch.ts` and `worktree-create.ts` already have them at the `v1.4.277` tag (S) **[Verified]**.
+- **An Orca without the command** (1.4.287 and older) answers as it does any unknown command **[Verified]**: read in the CLI's `src/cli/index.ts`, `arguments/args.ts` and `output/cli-error.ts` at the `v1.4.287` and `v1.4.277` tags (S), and the same path run on Orca 1.4.304 with an invented command (issue #198).
+  - The CLI checks the command before it contacts Orca, so the answer is the same whether Orca is running or not, and comes at once.
+  - Exit 1. With `--json`, stdout is `{ "id": "local", "ok": false, "error": { "code": "invalid_argument", "message": "Unknown command: agent models", "data": { "suggestions": [], "nextSteps": [] } }, "_meta": { "runtimeId": null } }`, and stderr is empty. No command is close enough to `agent models` to be suggested. Without `--json`, the message goes to stderr.
+  - `invalid_argument` alone doesn't tell it apart. Orca 1.4.304 gives `agent models` the same code for an unknown agent (`Unknown TUI agent "<id>"`) and an unknown flag (`Unknown flag --<flag> for command: agent models`) **[Verified]** (run). The message does: only an Orca without the command answers `Unknown command: agent models`.
 - **Success.** Exit 0 with `{ id, ok: true, result: { agent, origin, models, fastModeSupport, fetchedAt, listingNamesConfiguredModel, modelsDifferByWorkspace }, _meta }`. `origin` was `probe` **[Verified]**.
   - Every model has `id` (the value `--model` takes), `resolvedModel`, `label` (such as `Opus 5.5`), `description`, `isDefault` and `efforts: [{ value, label }]` (from `low`/`Low` to `max`/`Max`).
   - Some models also have `defaultEffort`, `declaredDefaultEffort`, `effortsKnown`, `supportsFastMode`, `supportsAutoMode` or `chatEfforts`.
@@ -645,8 +649,10 @@ Shows the worktree in Orca **[Verified]** (help only, not run).
   - Any other agent, such as `opencode2`, exits 1 with `{ ok: false, error: { code: 'capability_unsupported', message: 'Agent <id> does not support --model at launch.' } }`.
 - **Other failures.**
   - An agent turned off in Orca's settings answers `agent_unconfigured`, "Agent <id> is disabled on this host." **[Verified]** (run).
-  - `capability_unsupported` also comes in other cases **[Verified]** (bundle; none of them run): for OpenCode with a model when Orca creates the worktree ("requires an existing worktree"), for an unsupported execution host, for model listing in WSL, and for agents without native chat whose host catalog can't discover models.
-  - So `worktree create --agent opencode --model <id>` would fail where `agent launch` works **[Assumed]**: not tried.
+  - `capability_unsupported` also comes in other cases **[Verified]** (bundle; not run): for an unsupported execution host, for model listing in WSL, and for agents without native chat whose host catalog can't discover models.
+- **OpenCode with a model on a new worktree.** `worktree create` refuses it, while `agent launch` in an existing worktree takes it **[Verified]** (run on Windows with Orca 1.4.304 and OpenCode 2.5.1, on a scratch project, issue #198):
+  - `worktree create --agent opencode --model opencode/example-free --prompt <text> --json` exits 1 in about 0.4 s and creates no worktree. Its stdout is `{ "id": "local", "ok": false, "error": { "code": "capability_unsupported", "message": "OpenCode model selection requires an existing worktree. Use --worktree current or an existing worktree selector, or omit --model." }, "_meta": { "runtimeId": null } }`. The CLI refuses it itself (`id: "local"`), before Orca is asked.
+  - `agent launch --agent opencode --model opencode/example-free --worktree id:<id> --json` exits 0 with the usual success (see [`orca agent launch`](#orca-agent-launch)), and OpenCode opens with that model: two different models were tried, and its status line named each one.
 
 **`--model` and `--effort` at launch** **[Verified]** (bundle, and `--help`):
 
