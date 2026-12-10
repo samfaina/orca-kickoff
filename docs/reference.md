@@ -452,7 +452,8 @@ Check `providerIdentity.provider === 'github'`, not just `owner` and `repo`.
 `result.worktrees[]`, plus `totalCount`, `truncated` and `hostScope` **[Verified]**. Fields Kickoff uses:
 
 ```json
-{ "id": "<repoId>::<path>", "projectId": "github:acme/web", "displayName": "web-12-add-dark-mode",
+{ "id": "<repoId>::<path>", "projectId": "github:acme/web", "hostId": "local",
+  "projectHostSetupId": "<uuid>", "displayName": "web-12-add-dark-mode",
   "displayNameMode": "fixed", "branch": "refs/heads/someone/web-12-add-dark-mode", "isArchived": false,
   "isMainWorktree": false, "linkedIssue": 42,
   "linkedWorkItem": { "provider": "github", "type": "issue", "number": 42, "title": "...", "url": "..." },
@@ -473,6 +474,11 @@ Check `providerIdentity.provider === 'github'`, not just `owner` and `repo`.
 - `displayNameMode`:
   - `automatic`: the name follows the branch.
   - `fixed`: the user named it, which is what `--name` gives.
+- Project host setups **[Verified]** (Orca 1.4.301 on Windows, issue #192):
+  - Each row carries `hostId` (`local` for this machine) and `projectHostSetupId`, the project host setup it belongs to; `hostScope` is `{ hostIds, omittedHostIds }`.
+  - One project can have several setups on one host, for example its Windows checkout and a clone in a WSL distro added with `orca project setup-existing-folder --host local`. Both answer `hostId: "local"`, so `hostId` does not tell them apart; `projectHostSetupId` does. Each setup has its own `isMainWorktree: true` row.
+  - Setups that share `hostId` can answer different agents in `orca agent installed`: a worktree of the Windows setup listed two agents and one of the WSL setup `[]`, and the worktrees of one setup always answered the same list.
+  - `projectHostSetupId` and `hostId` are optional in Orca's `Worktree` type at the `v1.4.277` tag, "while legacy rows migrate" (S). Kickoff reads a row without `projectHostSetupId` as a setup of its own, by its worktree id (`setupOf` in `src/orca.ts`).
 
 ### `orca worktree ps --json`
 
@@ -482,7 +488,7 @@ Check `providerIdentity.provider === 'github'`, not just `owner` and `repo`.
 - Exactly one row has `isActive: true`, and it matches `orca worktree show --worktree active`.
 - `agents` may be `[]`.
 - `branch` is the worktree's current branch as a full ref, `refs/heads/<name>`, on every row seen **[Verified]** (Orca 1.4.265, issue #132). A Run here's `{{branch}}` drops the `refs/heads/`, so it reads like a Start's. A detached worktree, or one with no branch, was not seen: Kickoff reads a missing, `null` or empty `branch` as no branch **[Assumed]**.
-- Rows have many more fields, such as `workspaceKind`, `path`, `displayName`, `linkedIssue` and `linkedItems` **[Verified]**; Kickoff reads only those above.
+- Rows have many more fields, such as `workspaceKind`, `path`, `displayName`, `linkedIssue` and `linkedItems` **[Verified]**; Kickoff reads only those above. They carry `hostId` but not `projectHostSetupId` **[Verified]** (Orca 1.4.301, issue #192): a worktree's setup comes from `worktree list`.
 - `orca reference list --worktree active` fails with `selector_not_found` at the same moment that `worktree show --worktree active` resolves.
 
 ### `orca worktree create`
@@ -491,6 +497,14 @@ Flags **[Verified]**:
 
 - `--project <id-or-name>`, `--name <name>`, `--issue <n>`, `--no-parent`, `--agent <id>`, `--prompt <text>` and `--json`.
 - Also `--branch`, `--base-branch <ref>`, `--surface chat|terminal`, `--activate`, `--setup`, `--retry-launch <operationId>`, `--reference <url-or-jira-key>` (repeatable) and `--reference-site <id>`.
+- `--project-host-setup <id>` and `--host <host>`, as `[--repo <selector>|--project <id-or-name> [--host <host>]|--project-host-setup <id>]`, in `--help` of Orca 1.4.301 and in `src/cli/specs/worktree-create.ts` at the `v1.4.271` and `v1.4.277` tags (S).
+
+Project host setup **[Verified]**, read in `resolveProjectCreateTarget` (`src/cli/workspaces/worktree-project-target.ts`) at the `v1.4.277` tag (S) and in Orca 1.4.301's app bundle:
+
+- With `--project-host-setup <id>`, Orca creates in the ready setup of that id and ignores `--project`. Setup ids are scoped to a host: when two hosts have a setup of that id, Orca asks for `--host`.
+- With `--project` alone, Orca uses the project's only host, and refuses when the project is set up on more than one host ("Pass --host to choose one"). With two setups on one host (above) it takes the first of them without asking (`selectSetupOnHost`), which is why the triage of issue #192 found Start in a setup Kickoff did not know; not tried.
+- An unknown or not ready setup fails with `invalid_argument`, "Project host setup is not ready or was not found: <id>" (run with an invented id on Orca 1.4.301).
+- **How Kickoff uses it** (issue #192): a Start passes `--project-host-setup` with the `projectHostSetupId` of the worktree selected in Orca, and no `--project`. When the selected worktree is not one of the task's project (the person switched projects after the list loaded), it uses the project's only setup, the one of its main worktrees, and with several it launches nothing and asks to select a worktree of the project (`startSetup` in `src/orca.ts`). A row without `projectHostSetupId` gives `--project` as before.
 
 Behaviour:
 
@@ -600,7 +614,8 @@ Shows the worktree in Orca **[Verified]** (help only, not run).
 - **Failure.** Exit 1 with `{ ok: false, error: { code, message, data? } }` on stdout. A local error has `id: 'local'` and `code: 'runtime_error'` unless the runtime gave one.
 - **Selectors.** `--worktree id:<worktree id>` answers the agents of that worktree's host, and a selector that names no worktree, such as `id:does-not-exist`, exits 1 with `code` and `message` both `selector_not_found` **[Verified]** (run on Windows, Orca 1.4.271, issue #140).
 - **`active` resolves from the caller's folder**, not from the worktree focused in Orca **[Verified]** (run on Windows, Orca 1.4.271, issue #147). From a terminal inside an Orca worktree it lists that host's agents, which is how issue #140 checked it. From a folder no Orca workspace contains, such as the user's home folder, where Kickoff's worker runs, it answers `{ "ok": false, "error": { "code": "selector_not_found", "message": "No Orca workspace contains the current directory: C:\\Users\\example", "data": { "selector": "active", ... } } }`.
-- **How Kickoff uses it** (issues #140 and #147, ADR-0004): Kickoff passes `id:` selectors only, never `active` (`agentInstalledArgs` in `src/agent.ts` takes a worktree id). Project settings and the task's card (`agents.load`) ask with `id:<active worktree id>`, the `worktree ps` row with `isActive: true`; with no active worktree they read nothing and answer an error that says so. A Run here asks with `id:<id>` of the worktree it launches in: the task's task worktree once the task is started, else the active worktree, and reads nothing when there is none to launch in (issue #189). A Start asks with `id:<main worktree id>` of its project, the `worktree list` row with `isMainWorktree: true`, since its worktree is created on that host. `src/agent.ts` parses the answer and resolves the agent choice against it.
+- **Per project host setup.** The answer depends on the worktree's project host setup, not only on its `hostId`: two setups on `local` can answer different lists (see [`orca worktree list --json`](#orca-worktree-list---json)).
+- **How Kickoff uses it** (issues #140, #147 and #192, ADR-0004): Kickoff reads it per project host setup, and passes `id:` selectors only, never `active` (`agentInstalledArgs` in `src/agent.ts` takes a worktree id). `agents.load` asks once for each distinct `projectHostSetupId` among the worktree selected in Orca (the `worktree ps` row with `isActive: true`) and the active project's task worktrees, on the first worktree of each setup, so a project with one setup costs one call. Project settings offer the selected worktree's setup's agents, and each task's card those of the setup its next Start or Run here launches in: its task worktree's once started, else the selected worktree's. With no worktree selected it reads nothing and answers an error that says so. The panel asks again when its poll (`project.active`, which answers the selected worktree's setup too) finds the selected worktree in a setup other than the one the shown answer names, and when a refresh of the task worktrees brings one in a setup the answer lacks. A Run here asks with `id:<id>` of the worktree it launches in: the task's task worktree once the task is started, else the active worktree, and reads nothing when there is none to launch in (issue #189). A Start asks with the id of the selected worktree, whose setup it creates in (see [`orca worktree create`](#orca-worktree-create)), or of the project's main worktree when it uses the project's only setup. `src/agent.ts` parses the answer and resolves the agent choice against it.
 - **Older hosts.** When the host has no `preflight.installedAgents`, the CLI falls back to older calls. If those can't read the settings, nothing is filtered or marked `default`.
 - **Oldest Orca.** Neither `--help` nor the bundle says which version added the command, and 1.4.271 is the oldest it was seen in. Whether an older Orca has it is not known **[Assumed]**. So from issue #140 `engines.orca` was `>=1.4.271`, until issue #161 raised it to `>=1.4.277` for `orca linear list-issues`.
 

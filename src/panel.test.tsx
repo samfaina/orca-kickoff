@@ -1,6 +1,6 @@
 import { afterEach, assert, hostError, mockHost, mount as mountUntracked, test, type MockHost, type MockRequests, type TestPanel, type TestQuery, type TreeSnapshot } from 'orca/testing'
 import type { JsonValue } from 'orca'
-import type { AgentsResult, Task, TaskList, TaskWorktree } from './protocol'
+import type { AgentsResult, SetupAgentsResult, Task, TaskList, TaskWorktree } from './protocol'
 import * as panel from './panel'
 import { SAVE_DELAY_MS } from './settings-save'
 import { MAX_DESCRIPTION } from './template'
@@ -33,6 +33,10 @@ afterEach(unmountAll)
 
 const web = { id: 'github:acme/web', name: 'web', repo: 'acme/web' }
 const notes = { id: 'repo:r1', name: 'notes', repo: null }
+
+/** The project host setup of the selected worktree, and of the task worktrees unless one names
+ *  another. */
+const SETUP = 'setup-main'
 
 const task = (key: string, fields: Partial<Task> = {}): Task => ({
   tracker: 'github',
@@ -347,7 +351,7 @@ test('a change of active project seen by the poll leaves the tracker search befo
         inputs.push({ query })
         return query === undefined ? ready([task(project === web ? '#1' : '#9')], { project }) : ready([task('#90')], { project })
       },
-      'project.active': () => ({ projectId: project.id })
+      'project.active': () => ({ projectId: project.id, setup: null })
     })
     await view.type(searchField, 'dark')
     await view.submit(searchField)
@@ -515,7 +519,7 @@ test('a Jira card without a worktree shows its status as an accent badge before 
 })
 
 /** A started task's worktree, running `claude`. */
-const started = { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: 'claude' }
+const started = { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: 'claude', setup: SETUP }
 
 test('a card with a worktree shows its key and title, then the worktree as a truncated link, then its agent, then the launch row without Start', async () => {
   const cases = [
@@ -603,7 +607,7 @@ test('a card without assignees has no assignee line, with or without a worktree'
 })
 
 test('a card whose worktree runs no agent shows no agent line', async () => {
-  const view = await show(ready([task('#42')], { worktrees: { '#42': { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: null } } }))
+  const view = await show(ready([task('#42')], { worktrees: { '#42': { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: null, setup: SETUP } } }))
   assert.equal(agentShown(view, '#42'), null)
   // The heading, the worktree, then the launch row.
   assert.equal(elementsIn(cardOf(view, '#42')).length, 3)
@@ -937,7 +941,7 @@ test('while visible, the panel polls the active project every 3 s and reloads wh
       capabilities: ['storage:own', 'workspace:read'],
       requests: {
         'tasks.load': () => (loads++, ready([task('#1')], { project: active })),
-        'project.active': () => ({ projectId: active.id })
+        'project.active': () => ({ projectId: active.id, setup: null })
       }
     })
     const view = await mount(panel, { host })
@@ -963,7 +967,7 @@ test('after a reload for workspace.changed, the next poll measures against the n
       capabilities: ['storage:own', 'workspace:read'],
       requests: {
         'tasks.load': () => (loads++, ready([task('#1')], { project: active })),
-        'project.active': () => ({ projectId: active.id })
+        'project.active': () => ({ projectId: active.id, setup: null })
       }
     })
     const view = await mount(panel, { host })
@@ -984,7 +988,7 @@ test('an active project the list never shows reloads it once, not on every poll'
       requests: {
         // Orca's active worktree belongs to a project its project list doesn't have.
         'tasks.load': () => (loads++, { kind: 'no-project' }),
-        'project.active': { projectId: 'repo:gone' }
+        'project.active': { projectId: 'repo:gone', setup: null }
       }
     })
     const view = await mount(panel, { host })
@@ -1003,7 +1007,7 @@ test('while a Start shows its spinner, the poll asks the worker, so a worker tha
       capabilities: ['storage:own', 'workspace:read'],
       requests: {
         'tasks.load': ready([task('#42')], { starting: ['#42'] }),
-        'project.active': { projectId: web.id },
+        'project.active': { projectId: web.id, setup: null },
         'starts.load': (input) => (asked.push(input), { starting: underWay })
       }
     })
@@ -1022,12 +1026,38 @@ test('while a Start shows its spinner, the poll asks the worker, so a worker tha
   })
 })
 
+test("the poll reads the agents again when the selected worktree moves to another setup of the project, and the cards not started then offer that setup's", async () => {
+  await withIntervals(async ({ tick }) => {
+    let setup = SETUP
+    let asked = 0
+    const host = mockHost({
+      capabilities: ['storage:own', 'workspace:read'],
+      requests: {
+        'tasks.load': startedInWsl,
+        'project.active': () => ({ projectId: web.id, setup }),
+        'agents.load': () => (asked++, setup === SETUP ? twoSetups(agentList('codex', ['claude', 'codex'])) : { ...twoSetups(agentList('codex', ['claude', 'codex'])), selected: 'setup-wsl' })
+      }
+    })
+    const view = await mount(panel, { host })
+    await tick(view)
+    assert.equal(asked, 1)
+    assert.deepEqual(optionLabels(view, 'Agent for #7'), ['Default', 'Claude', 'Codex', 'Gemini'])
+
+    setup = 'setup-wsl'
+    await tick(view)
+    assert.equal(asked, 2)
+    assert.deepEqual(optionLabels(view, 'Agent for #7'), ['Default', 'Claude', 'Codex'])
+    await tick(view)
+    assert.equal(asked, 2)
+  })
+})
+
 test('polling stops while the panel is hidden, and when it closes', async () => {
   await withIntervals(async ({ tick, live }) => {
     let polls = 0
     const host = mockHost({
       capabilities: ['storage:own', 'workspace:read'],
-      requests: { 'tasks.load': ready([task('#1')]), 'project.active': () => (polls++, { projectId: web.id }) }
+      requests: { 'tasks.load': ready([task('#1')]), 'project.active': () => (polls++, { projectId: web.id, setup: null }) }
     })
     const view = await mount(panel, { host })
     await view.setVisible(false)
@@ -1069,7 +1099,7 @@ test('withIntervals unmounts a view the body left mounted and puts the real time
     withIntervals(async ({ live }) => {
       const host = mockHost({
         capabilities: ['storage:own', 'workspace:read'],
-        requests: { 'tasks.load': ready([task('#1')]), 'project.active': { projectId: web.id } }
+        requests: { 'tasks.load': ready([task('#1')]), 'project.active': { projectId: web.id, setup: null } }
       })
       await mount(panel, { host })
       assert.deepEqual(live(), [3000])
@@ -1143,10 +1173,17 @@ test("Project settings show the project's stored agent and default template", as
   assert.deepEqual(optionLabels(view, 'Default template'), ['Implement', 'Triage'])
 })
 
-/** `agents.load` with Claude, Codex and Gemini available, `defaultId` marked default. */
-const availableAgents = (defaultId: string | null = 'claude', ids: string[] = ['claude', 'codex', 'gemini']): AgentsResult => ({
+/** The available agents `ids`, Claude, Codex and Gemini unless named, `defaultId` marked default. */
+const agentList = (defaultId: string | null = 'claude', ids: string[] = ['claude', 'codex', 'gemini']): AgentsResult => ({
   kind: 'ready',
   agents: ids.map((id) => ({ id, name: id[0].toUpperCase() + id.slice(1), default: id === defaultId }))
+})
+
+/** `agents.load` with the selected worktree in `SETUP`, whose agents are `agentList(defaultId, ids)`. */
+const availableAgents = (defaultId: string | null = 'claude', ids?: string[]): SetupAgentsResult => ({
+  kind: 'ready',
+  selected: SETUP,
+  setups: { [SETUP]: agentList(defaultId, ids) }
 })
 
 const agentSelect = { type: 'Select', label: 'Agent' }
@@ -1386,6 +1423,49 @@ test("with fewer than two available agents, or when Orca's agents can't be read,
     assert.equal(view.find(cardAgent('#42')), null)
     await view.unmount()
   }
+})
+
+/** `agents.load` with the selected worktree in `SETUP`, where Claude, Codex and Gemini are available,
+ *  and a WSL setup, `setup-wsl`, with `wslAgents`. */
+const twoSetups = (wslAgents: AgentsResult): SetupAgentsResult => ({ kind: 'ready', selected: SETUP, setups: { [SETUP]: agentList(), 'setup-wsl': wslAgents } })
+
+/** #42 started in a task worktree of the WSL setup, and #7 not started. */
+const startedInWsl = ready([task('#42'), task('#7')], {
+  worktrees: { '#42': { worktreeId: 'r9::/wsl/web-42', name: 'issue-42-add-dark-mode', agent: null, setup: 'setup-wsl' } }
+})
+
+test("a started card offers the agents of its task worktree's project host setup, and a card not started those of the selected worktree's", async () => {
+  const { view } = await showWith({ 'tasks.load': startedInWsl, 'agents.load': twoSetups(agentList('codex', ['claude', 'codex'])) })
+  assert.deepEqual(optionLabels(view, 'Agent for #42'), ['Default', 'Claude', 'Codex'])
+  assert.deepEqual(optionLabels(view, 'Agent for #7'), ['Default', 'Claude', 'Codex', 'Gemini'])
+  await view.press(gear)
+  assert.deepEqual(agentOptions(view).map((option) => option.label), ['Orca default (Claude)', 'Claude', 'Codex', 'Gemini'])
+})
+
+test("a started card offers no agent Select when its setup has fewer than two agents, or none read, whatever the selected worktree's setup has", async () => {
+  const lists: AgentsResult[] = [agentList(null, []), agentList('claude', ['claude']), { kind: 'error', message: 'orca failed: Unknown command.' }]
+  for (const wslAgents of lists) {
+    const { view } = await showWith({ 'tasks.load': startedInWsl, 'agents.load': twoSetups(wslAgents) })
+    assert.ok(view.find(runHereButton('#42')))
+    assert.equal(view.find(cardAgent('#42')), null)
+    assert.ok(view.find(cardAgent('#7')))
+    await view.unmount()
+  }
+  const unread = await showWith({ 'tasks.load': startedInWsl, 'agents.load': availableAgents() })
+  assert.equal(unread.view.find(cardAgent('#42')), null)
+})
+
+test("Run here launches the agent chosen on each card among the agents of the setup it launches in", async () => {
+  const runs: { agent?: string }[] = []
+  const { view } = await showWith(
+    { 'tasks.load': startedInWsl, 'agents.load': twoSetups(agentList('codex', ['claude', 'codex'])), 'task.runHere': (input) => (runs.push(input), { ok: true }) },
+    stored({ agent: 'claude' })
+  )
+  await view.select(cardAgent('#42'), 'codex')
+  await view.select(cardAgent('#7'), 'gemini')
+  await view.press(runHereButton('#42'))
+  await view.press(runHereButton('#7'))
+  assert.deepEqual(runs.map((run) => run.agent), ['codex', 'gemini'])
 })
 
 test('Start and Run here of a task with a long description send it cut to MAX_DESCRIPTION characters, as a prompt uses it', async () => {
@@ -3049,6 +3129,22 @@ test('a panel opened while the worker reports a Start under way shows its spinne
   assert.equal(view.find({ type: 'Spinner', label: 'Starting #42' }), null)
 })
 
+test("a task worktree read again in a setup whose agents weren't read makes the panel read them, once", async () => {
+  const inWsl = { '#42': { ...started, setup: 'setup-wsl' } }
+  let worktrees = {}
+  let asked = 0
+  const { view } = await showWith({
+    'tasks.load': ready([task('#42')], { starting: ['#42'] }),
+    'worktrees.load': () => ({ kind: 'ready', worktrees }),
+    'agents.load': () => (asked++, worktrees === inWsl ? twoSetups(agentList('codex', ['claude', 'codex'])) : availableAgents())
+  })
+  const before = asked
+  worktrees = inWsl
+  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
+  assert.equal(asked, before + 1)
+  assert.deepEqual(optionLabels(view, 'Agent for #42'), ['Default', 'Claude', 'Codex'])
+})
+
 test('a list asked for before a Start went under way, and answered after, keeps its spinner', async () => {
   const start = held()
   let loads = 0
@@ -3102,7 +3198,7 @@ test("a Start's failed end clears the spinner and shows its message, unless the 
 
   // A timed-out create that Orca finished anyway.
   await view.press({ testId: 'start:#7' })
-  worktrees = { '#7': { worktreeId: 'r1::/src/web-7', name: 'issue-7-task-7', agent: null } }
+  worktrees = { '#7': { worktreeId: 'r1::/src/web-7', name: 'issue-7-task-7', agent: null, setup: SETUP } }
   await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#7', ok: false, message: "Orca didn't finish creating the worktree for #7 in time" })
   assert.ok(view.find({ type: 'Link', text: 'issue-7-task-7' }))
   assert.equal(view.find({ type: 'Text', text: /didn't finish/ }), null)
@@ -3511,7 +3607,7 @@ test('a workspace event reads no worktrees while no project is listed, nor after
 test("a workspace event during a Start under way reads the worktrees but leaves that card's spinner", async () => {
   await withTimeouts(WORKSPACE_REFRESH_MS, async ({ fire }) => {
     let reads = 0
-    const other = { worktreeId: 'r1::/src/web-7', name: 'issue-7-task-7', agent: null }
+    const other = { worktreeId: 'r1::/src/web-7', name: 'issue-7-task-7', agent: null, setup: SETUP }
     const { view } = await showWith({
       'tasks.load': ready([task('#42'), task('#7')]),
       'task.start': { ok: true, underWay: true },
@@ -6658,7 +6754,7 @@ test('"Load more" appends the next page without duplicate keys, and the loaded p
         return twgReady([twgTask('WEB-2'), twgTask('WEB-3')], { nextCursor: null })
       },
       'task.start': { ok: true, underWay: false },
-      'worktrees.load': { kind: 'ready', worktrees: { 'WEB-3': { worktreeId: 'r1::/src/web-3', name: 'web-3-task-web-3', agent: 'claude' } } }
+      'worktrees.load': { kind: 'ready', worktrees: { 'WEB-3': { worktreeId: 'r1::/src/web-3', name: 'web-3-task-web-3', agent: 'claude', setup: SETUP } } }
     },
     twgStored({ site: '', profile: '' })
   )
@@ -6769,7 +6865,7 @@ test('Reload during a tracker search runs it again, and a Start keeps its result
       return query === undefined ? ready([task('#1')]) : ready([task('#90'), task(`#${90 + ++searches}`)])
     },
     'task.start': { ok: true, underWay: false },
-    'worktrees.load': { kind: 'ready', worktrees: { '#90': { worktreeId: 'r1::/src/web-90', name: 'issue-90-task-90', agent: 'claude' } } }
+    'worktrees.load': { kind: 'ready', worktrees: { '#90': { worktreeId: 'r1::/src/web-90', name: 'issue-90-task-90', agent: 'claude', setup: SETUP } } }
   })
   await view.type(searchField, 'dark')
   await view.submit(searchField)

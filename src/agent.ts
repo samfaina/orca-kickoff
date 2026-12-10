@@ -6,8 +6,8 @@ import { isRecord } from './json'
 import { orcaResult } from './orca'
 import { orcaDefaultAgent, type AgentChoice, type AgentsResult } from './protocol'
 
-/** `orca agent installed`: the agents Orca can start on the host of the worktree `worktreeId`.
- *  Always an `id:` selector: `active` resolves from the caller's own folder, not from the worktree
+/** `orca agent installed`: the agents Orca can start in the project host setup of the worktree
+ *  `worktreeId`, the same for each worktree of that setup. Always an `id:` selector: `active` resolves from the caller's own folder, not from the worktree
  *  focused in Orca (docs/reference.md). */
 export function agentInstalledArgs(worktreeId: string): string[] {
   return ['agent', 'installed', '--worktree', `id:${worktreeId}`, '--json']
@@ -41,9 +41,13 @@ export type AgentResolution = { ok: true; agent: string } | { ok: false; message
  *  to choose one. "Orca default", also when unset, is the agent marked default, and fails when none
  *  is or the list can't be read: Kickoff doesn't guess Orca's fallback. A named agent the list doesn't have fails before Orca is
  *  asked; with no list it goes to Orca as it is, which refuses an unknown id itself. The messages
- *  name both places an agent is chosen, except when the list can't be read: the card then offers
- *  no agent `Select`. */
+ *  name both places an agent is chosen, except when the list can't be read or is empty: the card
+ *  then offers no agent `Select`, and an empty list fails whatever the choice, saying Orca can start
+ *  no agent where the task launches. */
 export function resolveAgent(choice: AgentChoice | undefined, available: AgentsResult): AgentResolution {
+  if (available.kind === 'ready' && available.agents.length === 0) {
+    return { ok: false, message: "Orca can't start any agent where this task launches: install one there, or turn one on in Orca's Settings → Agents." }
+  }
   if (choice === undefined || choice === 'orca-default') {
     if (available.kind === 'error') {
       return { ok: false, message: `Couldn't read Orca's default agent: choose an agent in Project settings. ${available.message}` }

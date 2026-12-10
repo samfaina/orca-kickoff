@@ -8,7 +8,7 @@ import {
   INITIAL_FILTER_ID,
   INITIAL_FILTER_NAME,
   ownFilters,
-  type AgentsResult,
+  type SetupAgentsResult,
   type Filter,
   type JiraProviderId,
   type LinearChoicesResult,
@@ -22,14 +22,23 @@ import { INITIAL_TEMPLATE_ID, INITIAL_TEMPLATE_NAME, INITIAL_TEMPLATE_TEXT } fro
 
 type ReadyList = Extract<TaskList, { kind: 'ready' }>
 
-/** The agents Orca can start, Claude its default agent. */
-const AVAILABLE_AGENTS: AgentsResult = {
+/** The project host setup of the selected worktree, which every task worktree here is in too. */
+const SETUP = 'setup-main'
+
+/** The agents Orca can start in `SETUP`, Claude its default agent. */
+const AVAILABLE_AGENTS: SetupAgentsResult = {
   kind: 'ready',
-  agents: [
-    { id: 'claude', name: 'Claude', default: true },
-    { id: 'codex', name: 'Codex', default: false },
-    { id: 'copilot', name: 'GitHub Copilot', default: false }
-  ]
+  selected: SETUP,
+  setups: {
+    [SETUP]: {
+      kind: 'ready',
+      agents: [
+        { id: 'claude', name: 'Claude', default: true },
+        { id: 'codex', name: 'Codex', default: false },
+        { id: 'copilot', name: 'GitHub Copilot', default: false }
+      ]
+    }
+  }
 }
 
 /** What the Linear query form offers in the invented Acme workspace: its teams and Linear projects,
@@ -61,7 +70,7 @@ function answers(tasks: TaskList): MockRequests {
   return {
     'tasks.load': tasks,
     'worktrees.load': worktrees,
-    'project.active': { projectId: 'project' in tasks && tasks.project ? tasks.project.id : null },
+    'project.active': { projectId: 'project' in tasks && tasks.project ? tasks.project.id : null, setup: 'project' in tasks && tasks.project ? SETUP : null },
     'starts.load': { starting },
     'jira.sites': { kind: 'ready', sites: [{ id: 'site-1', name: 'example.atlassian.net' }] },
     'linear.choices': linearChoices,
@@ -179,8 +188,8 @@ const jiraSettings = (provider: JiraProviderId, filters: Filter[] = [tasksFilter
 const jiraStarted = ready(web, 'jira-twg', jiraTasks, {
   nextCursor: 'cursor-2',
   worktrees: {
-    'WEB-12': { worktreeId: 'wt-12', name: 'web-12-add-dark-mode-to', agent: 'claude' },
-    'WEB-14': { worktreeId: 'wt-14', name: 'web-14-show-the-order-history', agent: null }
+    'WEB-12': { worktreeId: 'wt-12', name: 'web-12-add-dark-mode-to', agent: 'claude', setup: SETUP },
+    'WEB-14': { worktreeId: 'wt-14', name: 'web-14-show-the-order-history', agent: null, setup: SETUP }
   },
   starting: ['WEB-15']
 })
@@ -241,7 +250,7 @@ const linearStarted = ready(
   {
     filterId: assignedFilter.id,
     nextCursor: '0:cursor-2',
-    worktrees: { 'ENG-12': { worktreeId: 'wt-eng-12', name: 'eng-12-add-dark-mode-to', agent: 'claude' } }
+    worktrees: { 'ENG-12': { worktreeId: 'wt-eng-12', name: 'eng-12-add-dark-mode-to', agent: 'claude', setup: SETUP } }
   }
 )
 
@@ -354,7 +363,7 @@ export default defineCheck({
     },
     requests: answers(
       ready(web, 'github', githubTasks.slice(0, 3), {
-        worktrees: { '#42': { worktreeId: 'wt-42', name: 'issue-42-add-dark-mode-to-settings', agent: 'claude' } }
+        worktrees: { '#42': { worktreeId: 'wt-42', name: 'issue-42-add-dark-mode-to-settings', agent: 'claude', setup: SETUP } }
       })
     )
   },

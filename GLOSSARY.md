@@ -105,7 +105,7 @@ A regular expression, part of the branch settings, whose every match is removed 
 _Avoid_: Title filter, title regex
 
 **Start**:
-The user action that creates a task worktree for a task and launches an agent in it with the prompt filled from the chosen prompt template. A task is started once; a task that already has a task worktree can't be started again, but it can be run here, in that worktree.
+The user action that creates a task worktree for a task, in the project host setup of the worktree selected in Orca, and launches an agent in it with the prompt filled from the chosen prompt template. A task is started once; a task that already has a task worktree can't be started again, but it can be run here, in that worktree.
 _Avoid_: Launch, kick off, run, Run here (that launches an agent without creating a task worktree)
 
 **Run here**:
@@ -125,8 +125,12 @@ The per-project setting that says which agent a Start or a Run here launches, un
 _Avoid_: Default agent (that is Orca's own setting)
 
 **Available agent**:
-An agent Orca can start on the host of the worktree an agent is launched in, the active worktree's for the agent choice: Orca detects it there and it is not turned off in Orca's settings. The agent choice offers the available agents; a named agent that is no longer available stays chosen but can't be launched.
+An agent Orca can start in the project host setup of the worktree an agent is launched in, the selected worktree's for the agent choice: Orca detects it there and it is not turned off in Orca's settings. The agent choice offers the available agents of the selected worktree's setup, and a task's card those of the setup its next Start or Run here launches in; a named agent that is no longer available stays chosen but can't be launched.
 _Avoid_: Installed agent (that includes the turned-off ones), configured agent
+
+**Project host setup**:
+One place a project is set up in Orca: a checkout of it at a path on a host, with its own main worktree. A project can have several, also on one host, such as a Windows checkout and a clone in a WSL distro, and each can have different available agents. Every worktree belongs to one.
+_Avoid_: Host (several setups can share one), checkout, repo
 
 **Project settings**:
 What Kickoff keeps for one project: its tracker and how the provider reads it (such as the Jira site, or the Linear workspace when Orca is connected to more than one), its Jira project key, its Linear team key, its own filters, its agent choice, its own prompt templates with the default template, and whether it uses its own branch settings or the global ones, with its own when it has them. Global filters, prompt templates and branch settings are not part of any one project's settings.
