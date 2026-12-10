@@ -24,6 +24,10 @@ _Avoid_: Issue, work item, ticket (except inside a single provider, where the tr
 The identifier a tracker gives a task and users recognise: `#42` in GitHub, `WEB-12` in Jira, the identifier `ENG-12` in Linear.
 _Avoid_: Task id, number
 
+**Task page**:
+The task's own page on its tracker, opened from the task key.
+_Avoid_: Task link, task URL
+
 **Assignee**:
 A person the tracker says a task is assigned to, by the name the tracker shows for them: the login on GitHub, the display name on Jira and Linear. A GitHub task can have several; a Jira or Linear task has at most one. A task can have none.
 _Avoid_: Owner, responsible
