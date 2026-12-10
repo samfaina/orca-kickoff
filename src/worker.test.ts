@@ -336,17 +336,20 @@ test('the task list carries task worktrees with their running agent', async () =
   assert.deepEqual(list.worktrees, { '#42': { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: 'claude', setup: 'setup-win' } })
 })
 
-test("project.active answers the active worktree's project id, or null with none active", async () => {
+test("project.active answers the active worktree's project id and project host setup, or null with none active", async () => {
   const { worker, calls, answer } = await start(ORCA_OK)
-  assert.deepEqual(await worker.request('project.active', {}), { projectId: 'github:acme/web' })
+  assert.deepEqual(await worker.request('project.active', {}), { projectId: 'github:acme/web', setup: 'worktree:r1::/src/web' })
   // The panel asks every few seconds, so only the two queries that tell it run.
   assert.deepEqual(calls.map((call) => call.args.slice(0, 2).join(' ')).sort(), ['worktree list', 'worktree ps'])
 
   answer({ ...ORCA_OK, 'orca worktree ps': wrap({ worktrees: [{ worktreeId: 'r2::/src/notes', isActive: true, agents: [] }] }) })
-  assert.deepEqual(await worker.request('project.active', {}), { projectId: 'repo:r2' })
+  assert.deepEqual(await worker.request('project.active', {}), { projectId: 'repo:r2', setup: 'worktree:r2::/src/notes' })
+
+  answer({ ...ORCA_OK, 'orca worktree list': twoSetups(), 'orca worktree ps': psSelecting('r9::/wsl/web') })
+  assert.deepEqual(await worker.request('project.active', {}), { projectId: 'github:acme/web', setup: 'setup-wsl' })
 
   answer({ ...ORCA_OK, 'orca worktree ps': wrap({ worktrees: [{ worktreeId: 'r1::/src/web', isActive: false, agents: [] }] }) })
-  assert.deepEqual(await worker.request('project.active', {}), { projectId: null })
+  assert.deepEqual(await worker.request('project.active', {}), { projectId: null, setup: null })
 })
 
 test("project.active answers Orca's real message as data when Orca fails", async () => {
@@ -1536,7 +1539,7 @@ test('with no worktree selected in Orca, agents.load answers an error that says 
   const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree ps': psWith(null) })
   assert.deepEqual(await worker.request('agents.load', {}), {
     kind: 'error',
-    message: "No worktree is selected in Orca, so Kickoff can't read the agents of its host."
+    message: "No worktree is selected in Orca, so Kickoff can't read the agents Orca can start there."
   })
   assert.deepEqual(agentChecks(calls), [])
 })
@@ -1892,7 +1895,7 @@ test('Run here refuses, launching nothing, when no worktree is active, reading n
   }
 })
 
-test('Run here on a started task launches in its task worktree, though another is selected and an agent runs there, {{branch}} its branch, checking the agent on its host', async () => {
+test('Run here on a started task launches in its task worktree, though another is selected and an agent runs there, {{branch}} its branch, checking the agent in its setup', async () => {
   const { worker, calls } = await start(
     { ...ORCA_OK, 'orca worktree list': worktreesWith(started42), 'orca worktree ps': PS_STARTED, 'orca agent launch': LAUNCHED },
     { storage: shipTemplate() }
@@ -1931,7 +1934,7 @@ test('Run here refuses, launching nothing, a task shown as not started that has 
   assert.equal(launches(calls).length, 0)
 })
 
-test('Run here checks the agent on the host of the active worktree, named by its id', async () => {
+test('Run here checks the agent in the setup of the active worktree, read on it by its id', async () => {
   const { worker, calls } = await start(
     { ...ORCA_OK, 'orca worktree ps': psWith('web'), 'orca agent installed': installedAgents('codex'), 'orca agent launch': LAUNCHED },
     { storage: shipTemplate() }

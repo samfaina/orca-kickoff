@@ -344,6 +344,9 @@ const linearWorkspaces = atom<LinearWorkspace[] | null>(null)
 const availableAgents = atom<SetupAgentsResult | null>(null)
 /** Rises with each `agents.load`, so an answer older than the last one asked is dropped. */
 let agentsAsked = 0
+/** How many `agents.load` haven't answered yet: the poll and a worktree refresh don't ask again
+ *  meanwhile. */
+let agentsUnanswered = 0
 /** Kickoff's version, for the line under Project settings: `unasked` until Project settings first
  *  opens, `asking` until the worker answers, then its answer, null when it has none. */
 const shownAbout = atom<'unasked' | 'asking' | About | null>('about', 'unasked', { persist: 'memory' })
@@ -405,15 +408,10 @@ function chosenTemplateId(shown: ShownSettings, taskKey: string): string {
   return shown.templates.some((template) => template.id === chosen) ? chosen : shown.defaultTemplateId
 }
 
-/** The agents Orca can start in the selected worktree's project host setup, which Project settings'
- *  Agent offers: null until read. */
-function selectedAgents(answer: SetupAgentsResult | null): AgentsResult | null {
-  return answer?.kind === 'ready' ? (answer.setups[answer.selected] ?? null) : answer
-}
-
 /** The agents Orca can start where a card's next Start or Run here launches: in the project host
  *  setup of `worktree`, its task worktree, else in the selected worktree's, where a task that has
- *  not been started launches. null when that setup's agents weren't read. */
+ *  not been started launches, and whose agents Project settings' Agent offers. null when that
+ *  setup's agents weren't read. */
 function launchAgents(answer: SetupAgentsResult | null, worktree: TaskWorktree | null): AgentsResult | null {
   if (answer?.kind !== 'ready') return answer
   return answer.setups[worktree?.setup ?? answer.selected] ?? null
@@ -1268,13 +1266,26 @@ function loadLinearSettingsChoices(): void {
  *  A worker that doesn't answer counts as agents that can't be read. */
 async function loadAgents(): Promise<void> {
   const mine = ++agentsAsked
+  agentsUnanswered++
   let answer: SetupAgentsResult
   try {
     answer = await plugin.request('agents.load', {})
   } catch (error) {
     answer = { kind: 'error', message: `Kickoff's worker didn't answer (${errorCode(error)}).` }
+  } finally {
+    agentsUnanswered--
   }
   if (mine === agentsAsked) set(availableAgents, answer)
+}
+
+/** Asks for the agents again when the ones shown miss a setup a card launches in: `selected`, the
+ *  selected worktree's setup as the poll found it, null when not known, or that of one of
+ *  `worktrees`. Not while an `agents.load` is under way, nor before the first answer. */
+function loadAgentsWhenMissing(selected: string | null, worktrees: Record<string, TaskWorktree> | null): void {
+  const shown = read(availableAgents)
+  if (agentsUnanswered > 0 || shown?.kind !== 'ready') return
+  const missing = (selected !== null && selected !== shown.selected) || Object.values(worktrees ?? {}).some((worktree) => !(worktree.setup in shown.setups))
+  if (missing) void loadAgents()
 }
 
 /** Asks for Kickoff's version the first time Project settings opens, and keeps the answer while
@@ -1331,7 +1342,7 @@ async function load(reason: 'poll' | 'other' = 'other'): Promise<void> {
     }
     if (mine !== generation) return
     // A load may open Project settings by itself, and a load after the poll saw the active project
-    // change may find the active worktree on another host.
+    // change may find the selected worktree in another setup.
     void loadAgents()
   }
   if (read(shownSettings)?.provider === 'jira-orca') void loadJiraSites()
@@ -1524,6 +1535,8 @@ async function refreshWorktrees(
     agentsReported(projectId, worktrees)
     worktreesShownAt = askedAt
     set(list, { ...current, worktrees, worktreesError: null })
+    // A task worktree may be new in a setup whose agents weren't read, such as one made outside Kickoff.
+    loadAgentsWhenMissing(null, worktrees)
     return worktrees
   } catch {
     return null
@@ -1841,7 +1854,12 @@ export function setup(ctx: PanelContext): void {
         // The tracker search narrowed the other project's list.
         leaveTrackerSearch()
         void load('poll')
-      } else await checkStarts()
+      } else {
+        // Another worktree of the project may be selected now, in another setup: the cards of tasks
+        // not started launch there.
+        loadAgentsWhenMissing(answer.setup, null)
+        await checkStarts()
+      }
     } catch {
       // The worker didn't answer: the next poll asks again.
     } finally {
@@ -2680,7 +2698,7 @@ function agentOptions(agents: AgentsResult | null, stored: string): AgentOption[
 /** The agent choice, and the default template with the button beside it that opens the Prompt
  *  templates view. */
 function StartFields({ shown }: { shown: ShownSettings }) {
-  const agents = selectedAgents(read(availableAgents))
+  const agents = launchAgents(read(availableAgents), null)
   return (
     <Stack gap="sm">
       <Select label="Agent" value={shown.agent} options={agentOptions(agents, shown.agent)} onChange={(agent) => changeSettings({ agent })} />

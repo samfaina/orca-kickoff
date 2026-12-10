@@ -5,7 +5,7 @@ import type { AgentsResult } from './protocol'
 /** `orca agent installed --json` as Orca 1.4.271 answers (docs/reference.md). */
 const installed = (agents: unknown[]) => JSON.stringify({ id: 'req-1', ok: true, result: { agents }, _meta: { runtimeId: 'rt-1' } })
 
-test('orca agent installed asks for the agents of the host of the worktree named by its id', () => {
+test('orca agent installed asks for the agents of the setup of the worktree named by its id', () => {
   assert.deepEqual(agentInstalledArgs('r1::/src/web'), ['agent', 'installed', '--worktree', 'id:r1::/src/web', '--json'])
 })
 

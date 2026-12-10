@@ -350,7 +350,7 @@ test('a change of active project seen by the poll leaves the tracker search befo
         inputs.push({ query })
         return query === undefined ? ready([task(project === web ? '#1' : '#9')], { project }) : ready([task('#90')], { project })
       },
-      'project.active': () => ({ projectId: project.id })
+      'project.active': () => ({ projectId: project.id, setup: null })
     })
     await view.type(searchField, 'dark')
     await view.submit(searchField)
@@ -940,7 +940,7 @@ test('while visible, the panel polls the active project every 3 s and reloads wh
       capabilities: ['storage:own', 'workspace:read'],
       requests: {
         'tasks.load': () => (loads++, ready([task('#1')], { project: active })),
-        'project.active': () => ({ projectId: active.id })
+        'project.active': () => ({ projectId: active.id, setup: null })
       }
     })
     const view = await mount(panel, { host })
@@ -966,7 +966,7 @@ test('after a reload for workspace.changed, the next poll measures against the n
       capabilities: ['storage:own', 'workspace:read'],
       requests: {
         'tasks.load': () => (loads++, ready([task('#1')], { project: active })),
-        'project.active': () => ({ projectId: active.id })
+        'project.active': () => ({ projectId: active.id, setup: null })
       }
     })
     const view = await mount(panel, { host })
@@ -987,7 +987,7 @@ test('an active project the list never shows reloads it once, not on every poll'
       requests: {
         // Orca's active worktree belongs to a project its project list doesn't have.
         'tasks.load': () => (loads++, { kind: 'no-project' }),
-        'project.active': { projectId: 'repo:gone' }
+        'project.active': { projectId: 'repo:gone', setup: null }
       }
     })
     const view = await mount(panel, { host })
@@ -1006,7 +1006,7 @@ test('while a Start shows its spinner, the poll asks the worker, so a worker tha
       capabilities: ['storage:own', 'workspace:read'],
       requests: {
         'tasks.load': ready([task('#42')], { starting: ['#42'] }),
-        'project.active': { projectId: web.id },
+        'project.active': { projectId: web.id, setup: null },
         'starts.load': (input) => (asked.push(input), { starting: underWay })
       }
     })
@@ -1025,12 +1025,38 @@ test('while a Start shows its spinner, the poll asks the worker, so a worker tha
   })
 })
 
+test("the poll reads the agents again when the selected worktree moves to another setup of the project, and the cards not started then offer that setup's", async () => {
+  await withIntervals(async ({ tick }) => {
+    let setup = SETUP
+    let asked = 0
+    const host = mockHost({
+      capabilities: ['storage:own', 'workspace:read'],
+      requests: {
+        'tasks.load': startedInWsl,
+        'project.active': () => ({ projectId: web.id, setup }),
+        'agents.load': () => (asked++, setup === SETUP ? twoSetups(agentList('codex', ['claude', 'codex'])) : { ...twoSetups(agentList('codex', ['claude', 'codex'])), selected: 'setup-wsl' })
+      }
+    })
+    const view = await mount(panel, { host })
+    await tick(view)
+    assert.equal(asked, 1)
+    assert.deepEqual(optionLabels(view, 'Agent for #7'), ['Default', 'Claude', 'Codex', 'Gemini'])
+
+    setup = 'setup-wsl'
+    await tick(view)
+    assert.equal(asked, 2)
+    assert.deepEqual(optionLabels(view, 'Agent for #7'), ['Default', 'Claude', 'Codex'])
+    await tick(view)
+    assert.equal(asked, 2)
+  })
+})
+
 test('polling stops while the panel is hidden, and when it closes', async () => {
   await withIntervals(async ({ tick, live }) => {
     let polls = 0
     const host = mockHost({
       capabilities: ['storage:own', 'workspace:read'],
-      requests: { 'tasks.load': ready([task('#1')]), 'project.active': () => (polls++, { projectId: web.id }) }
+      requests: { 'tasks.load': ready([task('#1')]), 'project.active': () => (polls++, { projectId: web.id, setup: null }) }
     })
     const view = await mount(panel, { host })
     await view.setVisible(false)
@@ -1072,7 +1098,7 @@ test('withIntervals unmounts a view the body left mounted and puts the real time
     withIntervals(async ({ live }) => {
       const host = mockHost({
         capabilities: ['storage:own', 'workspace:read'],
-        requests: { 'tasks.load': ready([task('#1')]), 'project.active': { projectId: web.id } }
+        requests: { 'tasks.load': ready([task('#1')]), 'project.active': { projectId: web.id, setup: null } }
       })
       await mount(panel, { host })
       assert.deepEqual(live(), [3000])
@@ -3082,6 +3108,22 @@ test('a panel opened while the worker reports a Start under way shows its spinne
   await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
   assert.ok(view.find({ type: 'Link', text: 'issue-42-add-dark-mode' }))
   assert.equal(view.find({ type: 'Spinner', label: 'Starting #42' }), null)
+})
+
+test("a task worktree read again in a setup whose agents weren't read makes the panel read them, once", async () => {
+  const inWsl = { '#42': { ...started, setup: 'setup-wsl' } }
+  let worktrees = {}
+  let asked = 0
+  const { view } = await showWith({
+    'tasks.load': ready([task('#42')], { starting: ['#42'] }),
+    'worktrees.load': () => ({ kind: 'ready', worktrees }),
+    'agents.load': () => (asked++, worktrees === inWsl ? twoSetups(agentList('codex', ['claude', 'codex'])) : availableAgents())
+  })
+  const before = asked
+  worktrees = inWsl
+  await view.post('start.ended', { projectId: 'github:acme/web', taskKey: '#42', ok: true })
+  assert.equal(asked, before + 1)
+  assert.deepEqual(optionLabels(view, 'Agent for #42'), ['Default', 'Claude', 'Codex'])
 })
 
 test('a list asked for before a Start went under way, and answered after, keeps its spinner', async () => {

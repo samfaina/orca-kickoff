@@ -70,7 +70,7 @@ function answers(tasks: TaskList): MockRequests {
   return {
     'tasks.load': tasks,
     'worktrees.load': worktrees,
-    'project.active': { projectId: 'project' in tasks && tasks.project ? tasks.project.id : null },
+    'project.active': { projectId: 'project' in tasks && tasks.project ? tasks.project.id : null, setup: 'project' in tasks && tasks.project ? SETUP : null },
     'starts.load': { starting },
     'jira.sites': { kind: 'ready', sites: [{ id: 'site-1', name: 'example.atlassian.net' }] },
     'linear.choices': linearChoices,

@@ -558,7 +558,9 @@ export type WorktreesResult =
  *  none, so a panel that asks stops waiting for their end. */
 export type StartsResult = { starting: string[] }
 
-export type ActiveProjectResult = { projectId: string | null } | { kind: 'error'; message: string }
+/** The selected worktree's project id and project host setup key (`setupOf` in `src/orca.ts`),
+ *  both null when no worktree is selected. */
+export type ActiveProjectResult = { projectId: string | null; setup: string | null } | { kind: 'error'; message: string }
 
 export type JiraSitesResult =
   | { kind: 'ready'; sites: { id: string; name: string }[] }
