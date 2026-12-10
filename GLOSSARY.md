@@ -77,7 +77,7 @@ Asking the tracker for the tasks of the filter shown that match the user's words
 _Avoid_: Search (alone), remote search, query
 
 **Prompt template**:
-A named text with task variables that becomes the prompt given to the agent of a Start or a Run here. A project has one or more, its own and the global ones; no two of its own share a name, nor two global ones. Each Start or Run here uses the one the user chooses for that task.
+A named text with task variables that becomes the prompt given to the agent of a Start or a Run here. A project has one or more, its own and the global ones; no two of its own share a name, nor two global ones. Each Start or Run here uses the one the user chooses for that task. Each has its agent choice.
 _Avoid_: Prompt (that is the filled-in result)
 
 **Global**:
@@ -121,11 +121,19 @@ The association between a task and a task worktree, recorded by Orca on the work
 _Avoid_: Mapping, binding
 
 **Agent choice**:
-The per-project setting that says which agent a Start or a Run here launches, unless the user chooses another one for that task on its card: Orca's default agent or a named agent. Every Start and Run here launches an agent.
-_Avoid_: Default agent (that is Orca's own setting)
+What a prompt template says to launch with it: which agent, with which model and which effort, unless the user chooses others for that task on its card. Each of the three is Orca's default or a named one: Orca's default agent, or a named agent; the agent's default model, or a named one; the default effort, or a named one. A template that names none launches Orca's default agent as Orca sets it up. The model and the effort belong to the agent: a model can be named only once the agent is, and an effort only once the model is. Choosing another agent goes back to its defaults, and choosing a model that lacks the chosen effort goes back to the default effort. Every Start and Run here launches an agent.
+_Avoid_: Default agent (that is Orca's own setting), project agent
+
+**Model**:
+One of the models an agent can work with, as Orca lists them for that agent where it launches, such as Opus 5.5 for Claude. Some agents can't be given one at launch, and then they use their own.
+_Avoid_: LLM, engine
+
+**Effort**:
+How hard the agent's model reasons, one of the levels that model offers, such as low or high. Some models offer none.
+_Avoid_: Reasoning level, thinking
 
 **Available agent**:
-An agent Orca can start in the project host setup of the worktree an agent is launched in, the selected worktree's for the agent choice: Orca detects it there and it is not turned off in Orca's settings. The agent choice offers the available agents of the selected worktree's setup, and a task's card those of the setup its next Start or Run here launches in; a named agent that is no longer available stays chosen but can't be launched.
+An agent Orca can start in the project host setup of the worktree an agent is launched in, the selected worktree's for a prompt template's agent choice: Orca detects it there and it is not turned off in Orca's settings. A prompt template's agent choice offers the available agents of the selected worktree's setup, and a task's card those of the setup its next Start or Run here launches in; a named agent that is no longer available stays chosen but can't be launched.
 _Avoid_: Installed agent (that includes the turned-off ones), configured agent
 
 **Project host setup**:
@@ -133,7 +141,7 @@ One place a project is set up in Orca: a checkout of it at a path on a host, wit
 _Avoid_: Host (several setups can share one), checkout, repo
 
 **Project settings**:
-What Kickoff keeps for one project: its tracker and how the provider reads it (such as the Jira site, or the Linear workspace when Orca is connected to more than one), its Jira project key, its Linear team key, its own filters, its agent choice, its own prompt templates with the default template, and whether it uses its own branch settings or the global ones, with its own when it has them. Global filters, prompt templates and branch settings are not part of any one project's settings.
+What Kickoff keeps for one project: its tracker and how the provider reads it (such as the Jira site, or the Linear workspace when Orca is connected to more than one), its Jira project key, its Linear team key, its own filters, its own prompt templates with the default template, and whether it uses its own branch settings or the global ones, with its own when it has them. Global filters, prompt templates and branch settings are not part of any one project's settings.
 _Avoid_: Settings, Kickoff settings, plugin settings, config
 
 **Active project**:
