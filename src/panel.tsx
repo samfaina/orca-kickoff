@@ -1579,7 +1579,7 @@ async function startTask(task: Task): Promise<void> {
     else underWaySince.set(task.key, ++startClock)
     return
   }
-  // The task already had its worktree, or the Start failed: it launched no agent.
+  // The task already had its worktree, or the Start failed before any create: no agent is starting.
   await finishStart(projectId, task.key, answer.ok ? null : answer.message, false)
 }
 
@@ -1686,12 +1686,13 @@ async function endStart(end: StartEnded): Promise<void> {
 /** Clears a Start's spinner once Orca's worktrees are read again, and shows its error unless the
  *  task now has a worktree: a Start that timed out may have finished.
  *
- *  When `launched`, the end is that of a create, which always passes an agent: the agent is marked
- *  as starting before that read, so no card draws the new worktree as having no agent. The read ends the mark when Orca already reports the agent
- *  (`agentsReported`), and so does a read that finds no worktree or a project that changed. A mark
- *  that is left gets one more read later. */
-async function finishStart(projectId: string, key: string, error: string | null, launched: boolean): Promise<void> {
-  if (launched) update(agentStarting, (keys) => ({ ...keys, [key]: projectId }))
+ *  When `createEnded`, the end is that of a create, which always passes an agent, failed or not:
+ *  the agent is marked as starting before that read, so no card draws the new worktree as having
+ *  no agent. The read ends the mark when Orca already reports the agent (`agentsReported`), and so
+ *  does a read that finds no worktree or a project that changed. A mark that is left gets one more
+ *  read later. */
+async function finishStart(projectId: string, key: string, error: string | null, createEnded: boolean): Promise<void> {
+  if (createEnded) update(agentStarting, (keys) => ({ ...keys, [key]: projectId }))
   ending.add(key)
   const worktrees = await refreshWorktrees(projectId)
   ending.delete(key)
@@ -1702,7 +1703,7 @@ async function finishStart(projectId: string, key: string, error: string | null,
   if (!shown || !worktree) stopAgentStarting(projectId, key)
   if (!shown) return
   setTaskError(key, worktree ? null : error)
-  if (launched && read(agentStarting)[key] === projectId) checkAgentLater(projectId, key)
+  if (createEnded && read(agentStarting)[key] === projectId) checkAgentLater(projectId, key)
 }
 
 /** Stops showing the task's agent as starting in the project. */
