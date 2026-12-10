@@ -338,6 +338,8 @@ Layout and sizing, from the generated types and `references/components.md` of `o
 - `IconButton` with `variant="ghost"` and `tone="danger"` draws its icon in red, as Kickoff's remove-query trash button does **[Verified]** (seen by the maintainer, Orca 1.4.263, issue #87).
 - A card's Start and Run here are both `IconButton`s with `variant="outline"` and no tone, as Start was before issue #132. That the two look the same, and like that Start, in the light and dark themes is **[Assumed]** (issue #136, for the maintainer to see in Orca).
 - There is no menu, popover, dialog or split button. Tooltips exist only as the `tooltip` prop of `Button` and `IconButton`.
+  - Orca's own menus with submenus, such as the new agent tab's agent and model menu, are Orca's React UI, not plugin components. A plugin can draw only what `PLUGIN_DECLARATIVE_CATALOG` holds: the components listed above. It has no Menu, Submenu, Popover or Dropdown. `Select`'s props are strict: `options: { value, label, disabled? }[]`, at most 500, with no groups. `RadioGroup` options also take a `description` (at most 50). `Collapsible` and `Tabs` are the only components that show and hide content **[Verified]** (read in Orca 1.4.304's app bundle).
+- `CodeView` with `language="shell"` and `wrap` draws on a darker background than a card, with shell highlighting. Its `label` shows above it in a monospace font. `Box background` takes only `none`, `muted`, `card` or a `Tone`. `Text tone` doesn't change the color of a `Code` inside it. So in the dark theme, a `Code` in a `Box background="muted"` or `"accent"` looks like a plain `Code` **[Verified]** (seen in `orca plugin shot` of a prototype, Orca 1.4.304).
 - `orca plugin shot <key> --width <px>` draws the panel at a given width, to check narrow layouts.
 - A plugin panel's tab shows only the panel's icon, with its title as a tooltip **[Verified]** (seen by the maintainer).
 - A `Select` option whose `value` is `''` is invalid: Orca drops the options with the warnings "Select: ignored invalid options" and "Select: missing required options; showing a placeholder", and draws no `Select`. Kickoff uses `:none` and `:default` for "Choose a tracker" and "Default site" **[Verified]** with `orca/testing`.
@@ -618,6 +620,49 @@ Shows the worktree in Orca **[Verified]** (help only, not run).
 - **How Kickoff uses it** (issues #140, #147 and #192, ADR-0004): Kickoff reads it per project host setup, and passes `id:` selectors only, never `active` (`agentInstalledArgs` in `src/agent.ts` takes a worktree id). `agents.load` asks once for each distinct `projectHostSetupId` among the worktree selected in Orca (the `worktree ps` row with `isActive: true`) and the active project's task worktrees, on the first worktree of each setup, so a project with one setup costs one call. Project settings offer the selected worktree's setup's agents, and each task's card those of the setup its next Start or Run here launches in: its task worktree's once started, else the selected worktree's. With no worktree selected it reads nothing and answers an error that says so. The panel asks again when its poll (`project.active`, which answers the selected worktree's setup too) finds the selected worktree in a setup other than the one the shown answer names, and when a refresh of the task worktrees brings one in a setup the answer lacks. A Run here asks with `id:<id>` of the worktree it launches in: the task's task worktree once the task is started, else the active worktree, and reads nothing when there is none to launch in (issue #189). A Start asks with the id of the selected worktree, whose setup it creates in (see [`orca worktree create`](#orca-worktree-create)), or of the project's main worktree when it uses the project's only setup. `src/agent.ts` parses the answer and resolves the agent choice against it.
 - **Older hosts.** When the host has no `preflight.installedAgents`, the CLI falls back to older calls. If those can't read the settings, nothing is filtered or marked `default`.
 - **Oldest Orca.** Neither `--help` nor the bundle says which version added the command, and 1.4.271 is the oldest it was seen in. Whether an older Orca has it is not known **[Assumed]**. So from issue #140 `engines.orca` was `>=1.4.271`, until issue #161 raised it to `>=1.4.277` for `orca linear list-issues`.
+
+### `orca agent models`
+
+`orca agent models --agent <id> [--worktree <selector>] [--json]` lists the models an agent can be given at launch with `--model`, and the efforts of each model **[Verified]** (`--help` and runs, Orca 1.4.304). Facts marked "bundle" were read in Orca 1.4.304's app bundle.
+
+- **Oldest Orca.** `src/cli/agents/agent-models.ts` is in the `v1.4.288` tag and not in `v1.4.287` (S) **[Verified]**. The `--model` and `--effort` flags of `agent launch` and `worktree create` are older: `src/cli/specs/agent-launch.ts` and `worktree-create.ts` already have them at the `v1.4.277` tag (S) **[Verified]**.
+- **Success.** Exit 0 with `{ id, ok: true, result: { agent, origin, models, fastModeSupport, fetchedAt, listingNamesConfiguredModel, modelsDifferByWorkspace }, _meta }`. `origin` was `probe` **[Verified]**.
+  - Every model has `id` (the value `--model` takes), `resolvedModel`, `label` (such as `Opus 5.5`), `description`, `isDefault` and `efforts: [{ value, label }]` (from `low`/`Low` to `max`/`Max`).
+  - Some models also have `defaultEffort`, `declaredDefaultEffort`, `effortsKnown`, `supportsFastMode`, `supportsAutoMode` or `chatEfforts`.
+- **Claude's list** had 17 models, in Orca's order **[Verified]**:
+  - the current models;
+  - older ones, such as `claude-opus-4-6`, whose efforts lack `xhigh`;
+  - a Haiku with `efforts: []`;
+  - then the aliases `opus`, `fable`, `sonnet` and `haiku`.
+- **Time.** About 0.4 s once Orca has the catalog. On the first query Orca waits for the provider to list its models, and some providers open a temporary discovery session (`--help`). How long that first query takes was not measured **[Assumed]**.
+- **Per workspace.** With `--worktree`, it gives the catalog of the host where that workspace runs agents (`--help`). `modelsDifferByWorkspace` was `true` for Claude **[Verified]**.
+- **`isDefault`** marks the model named in the agent's own config files (`modelConfigFiles`), not the model saved in Orca's settings (see below). When the listing can't name the configured model, every model has `isDefault: false`, and `listingNamesConfiguredModel` is `false` **[Verified]** (bundle).
+- **`defaultEffort` and `declaredDefaultEffort`** are the effort the provider declares or has configured. `null` means it declares none **[Verified]** (bundle).
+- **Unknown efforts.** `efforts: []` with `effortsKnown: false` means the listing didn't give that model's efforts, not that the model has none. Orca's own new-tab menu then probes that model. The CLI has no command to do the same **[Verified]** (bundle).
+- **OpenCode** lists `provider/model` ids, such as `opencode/<model>`. Its efforts are the model's variants plus a `default` effort that every model gets. Orca passes the effort as `--variant` **[Verified]** (run and bundle). That this `default` means OpenCode's own default variant is **[Assumed]**.
+- **Agents that take no model.** Only the agents in Orca's launch catalog take `--model` (`getAgentSessionOptionLaunchCatalog(agent)?.supportsWorkerLaunchPreferences`). This is a fixed table, not a probe **[Verified]** (run and bundle).
+  - In 1.4.304 they are claude (and claude-agent-teams), codex, gemini, cursor, grok, muse, omp, antigravity, codebuddy, copilot, opencode, pi and dsh.
+  - Any other agent, such as `opencode2`, exits 1 with `{ ok: false, error: { code: 'capability_unsupported', message: 'Agent <id> does not support --model at launch.' } }`.
+- **Other failures.**
+  - An agent turned off in Orca's settings answers `agent_unconfigured`, "Agent <id> is disabled on this host." **[Verified]** (run).
+  - `capability_unsupported` also comes in other cases **[Verified]** (bundle; none of them run): for OpenCode with a model when Orca creates the worktree ("requires an existing worktree"), for an unsupported execution host, for model listing in WSL, and for agents without native chat whose host catalog can't discover models.
+  - So `worktree create --agent opencode --model <id>` would fail where `agent launch` works **[Assumed]**: not tried.
+
+**`--model` and `--effort` at launch** **[Verified]** (bundle, and `--help`):
+
+- `--effort` without `--model` is refused with `invalid_argument`.
+- **Where Orca keeps them.** Orca's Settings → Agents keeps a model and an effort for each agent in the settings key `agentLaunchChoices` (`{ [agent]: { model?, options?: { effort } } }`), next to `agentDefaultArgs`.
+  - It is kept per Orca runtime: the local app, or a remote or SSH runtime's own store. It is not per project or per worktree.
+  - A fresh config has `agentLaunchChoices: {}`.
+  - The agent's row in Settings shows the command it gives, such as `claude --model <id> --effort high`.
+- **Without `--model`**, a launch applies the agent's saved `agentLaunchChoices`, in a terminal and in a chat.
+- **With `--model`**:
+  - equal to the saved model, the saved effort is applied too;
+  - another model with no `--effort`: the saved effort is dropped, and the agent uses its own;
+  - Orca never passes the model's `defaultEffort` itself.
+- The saved choices give way when the agent's Arguments in Settings already hold `--model`.
+- No CLI command or plugin API reads `agentLaunchChoices`. So a plugin can't tell which model a launch without `--model` will use.
+- No flag turns on the fast mode (Orca's **Fast** toggle). `chatEfforts`, such as `ultracode`, apply only on the chat surface.
 
 ### Orca's default agent
 
