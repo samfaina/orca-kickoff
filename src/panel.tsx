@@ -119,6 +119,7 @@ import {
   TEMPLATE_VARIABLE_DESCRIPTIONS,
   TEMPLATE_VARIABLES,
   templateNameProblem,
+  withCutDescription,
   withTemplateDeleted,
   withTemplateSaved,
   type ListedTemplate,
@@ -1613,12 +1614,12 @@ async function startTask(task: Task): Promise<void> {
   await finishStart(projectId, task.key, answer.ok ? null : answer.message, false)
 }
 
-/** What a Start or a Run here of the task asks the worker: what its card shows, the template and
- *  the agent chosen for it, among those of the setup it launches in, the one of `worktree`, its task
- *  worktree, if any. */
+/** What a Start or a Run here of the task asks the worker: what its card shows, with its
+ *  description cut as a prompt uses it, the template and the agent chosen for it, among those of
+ *  the setup it launches in, the one of `worktree`, its task worktree, if any. */
 function launchOf(shown: ShownSettings, task: Task, worktree: TaskWorktree | null): LaunchRequest {
   const agent = chosenAgent(shown, task.key, launchAgents(read(availableAgents), worktree))
-  return { projectId: shown.projectId, task, templateId: chosenTemplateId(shown, task.key), agent }
+  return { projectId: shown.projectId, task: withCutDescription(task), templateId: chosenTemplateId(shown, task.key), agent }
 }
 
 /** Saves pending settings, then asks the worker to start the task with the template and agent

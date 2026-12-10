@@ -2,7 +2,8 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { JsonValue } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { CliError, cliFailureMessage, type RunCli } from './cli'
-import type { LinearChoicesResult, StartEnded, Task } from './protocol'
+import type { LinearChoicesResult, StartEnded, Task, TaskList } from './protocol'
+import { MAX_DESCRIPTION } from './template'
 import { activateWith } from './worker'
 
 const wrap = (result: unknown) => JSON.stringify({ id: 'req-1', ok: true, result, _meta: { runtimeId: 'rt-1' } })
@@ -168,6 +169,20 @@ test('a project with a GitHub repo lists its open issues with no configuration',
     warning: null
   })
   assert.deepEqual(worker.refusals, [])
+})
+
+/** A description far longer than a prompt can use, as an invented tracker might hold. */
+const HUGE_DESCRIPTION = 'Steps to reproduce. '.repeat(5001)
+
+/** The length of each listed task's description. */
+const descriptionLengths = (list: TaskList) => (list.kind === 'ready' ? list.tasks.map((task) => task.description.length) : [])
+
+test('a GitHub task listed by tasks.load carries its body cut to MAX_DESCRIPTION characters', async () => {
+  const issues = JSON.stringify([{ number: 42, title: 'Add dark mode', url: 'https://github.com/acme/web/issues/42', body: HUGE_DESCRIPTION, labels: [], assignees: [] }])
+  const { worker } = await start({ ...ORCA_OK, 'gh issue list': issues })
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  assert.equal(list.tasks[0].description, `${HUGE_DESCRIPTION.slice(0, MAX_DESCRIPTION - 1)}…`)
 })
 
 test('with gh missing, the list is an error that says how to fix it, and keeps the project', async () => {
@@ -632,6 +647,28 @@ test("a Linear project lists the open issues assigned to the user, its initial f
     }
   ])
   assert.deepEqual(linearCalls(calls), [['linear', 'list-issues', '--state', 'open', '--assignee', 'me', '--order-by', 'updatedAt', '--limit', '50', '--json']])
+})
+
+test('a task listed by tasks.load on Jira, through Orca or twg, or on Linear carries its description cut to MAX_DESCRIPTION characters, also in a tracker search and on a next page', async () => {
+  const jiraOrca = await start(
+    { ...ORCA_OK, 'orca jira search': wrap([{ key: 'WEB-12', title: 'Add dark mode', description: HUGE_DESCRIPTION, url: 'https://example.atlassian.net/browse/WEB-12', status: { name: 'To Do', categoryKey: 'new' }, labels: [] }]) },
+    { storage: jiraSettings() }
+  )
+  assert.deepEqual(descriptionLengths(await jiraOrca.worker.request('tasks.load', {})), [MAX_DESCRIPTION])
+  assert.deepEqual(descriptionLengths(await jiraOrca.worker.request('tasks.load', { query: 'dark' })), [MAX_DESCRIPTION])
+
+  const adf = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: HUGE_DESCRIPTION }] }] }
+  const twgPage = JSON.stringify({
+    data: { issues: [{ key: 'WEB-12', summary: 'Add dark mode', assignee: null, description: adf, url: 'https://example.atlassian.net/browse/WEB-12' }] },
+    pageInfo: { hasNextPage: true, nextCursor: 'cursor-2' }
+  })
+  const twgSettings = { settings: { version: 1, projects: { 'github:acme/web': { provider: 'jira-twg', providers: { 'jira-twg': { site: '', profile: '' } }, filters: { jira: [{ id: 'tasks', name: 'Tasks', queries: ['project = WEB'] }] } } } } }
+  const twg = await start({ ...ORCA_OK, 'twg jira workitem': twgPage }, { storage: twgSettings })
+  assert.deepEqual(descriptionLengths(await twg.worker.request('tasks.load', {})), [MAX_DESCRIPTION])
+  assert.deepEqual(descriptionLengths(await twg.worker.request('tasks.load', { cursor: '0:cursor-2' })), [MAX_DESCRIPTION])
+
+  const linear = await start({ ...ORCA_OK, 'orca linear list-issues': linearPage([linearIssue('ENG-12', { description: HUGE_DESCRIPTION })]) }, { storage: linearSettings() })
+  assert.deepEqual(descriptionLengths(await linear.worker.request('tasks.load', {})), [MAX_DESCRIPTION])
 })
 
 test("a Linear task's status category comes from its state's type, whatever the state is called, and an unknown type gives none", async () => {

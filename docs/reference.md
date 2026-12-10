@@ -268,6 +268,7 @@ A rejection nobody handles ends the worker: `plugin-host-entry.js` handles `unca
 - Whether the thrown `message` reaches the panel unchanged: **[Assumed]**. The worker side serialises `{ code, message }`, but the main-process routing could not be read.
 - So Kickoff returns expected failures as data and never relies on thrown messages.
 - `plugin.request` times out after 30 000 ms by default, and accepts at most 120 000 **[Verified]**. A `worktree create` can take longer, so `task.start` answers once its quick checks pass and the create goes on in the worker, which posts `start.ended` when it ends.
+- `plugin.request` refuses a message that is too large with `too_large`, one of the `HostErrorCode`s in the generated types, before the worker sees it **[Verified]** with Orca 1.4.301 on Windows: a `task.runHere` whose task had a description of about 100 000 characters failed with `too_large`, and the same request with a short description reached the worker (issue #194). The exact limit is not known. So the worker lists each task with its description cut to `MAX_DESCRIPTION` (`taskLister` in `src/providers/index.ts`), and the panel cuts it again when it sends a Start or a Run here.
 
 ### Posts from worker to panel
 

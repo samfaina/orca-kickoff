@@ -2,6 +2,7 @@ import { assert, test } from 'orca/testing'
 import type { ProjectRef, Task } from './protocol'
 import {
   buildPrompt,
+  cutDescription,
   defaultTemplate,
   INITIAL_TEMPLATE_TEXT,
   ownTemplates,
@@ -68,6 +69,14 @@ test('a long description is cut to 4000 characters with …', () => {
   assert.ok(result.ok)
   assert.equal(result.prompt.length, 4000)
   assert.equal(result.prompt, `${'x'.repeat(3999)}…`)
+})
+
+test('{{task_description}} gives the same text from a description the worker already cut as from the full one, with one …', () => {
+  const full = 'y'.repeat(100_001)
+  const fromFull = buildPrompt('{{task_description}}', { ...task, description: full }, web, branch, {})
+  const fromCut = buildPrompt('{{task_description}}', { ...task, description: cutDescription(full) }, web, branch, {})
+  assert.deepEqual(fromCut, fromFull)
+  assert.deepEqual(fromCut, { ok: true, prompt: `${'y'.repeat(3999)}…` })
 })
 
 test('an empty template gives the task URL', () => {

@@ -155,7 +155,8 @@ export function templateNameProblem(templates: readonly ListedTemplate[], name: 
  *  never falls back to another. */
 export const TEMPLATE_GONE = 'The prompt template you chose no longer exists — pick another one.'
 
-/** `{{task_description}}` is cut to this many characters, `…` included. */
+/** `{{task_description}}` is cut to this many characters, `…` included, and so is every task's
+ *  description between worker and panel (`withCutDescription`). */
 export const MAX_DESCRIPTION = 4000
 
 /** The Windows command line holds about 32 000 characters, and the prompt is one argument. */
@@ -222,7 +223,7 @@ function templateVariables(task: Task, project: ProjectRef, branch: string, keys
     task_key: task.key,
     task_title: task.title,
     task_url: task.url,
-    task_description: cut(task.description, MAX_DESCRIPTION),
+    task_description: cutDescription(task.description),
     task_status: task.status ?? '',
     tracker: task.tracker,
     repo: project.repo ?? project.name,
@@ -246,6 +247,15 @@ export function usesVariable(text: string, name: string): boolean {
   return [...text.matchAll(VARIABLE)].some((match) => match[1] === name)
 }
 
-function cut(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+/** A task's description as `{{task_description}}` gives it: cut to MAX_DESCRIPTION characters,
+ *  `…` included. A description already cut comes back as it is, so cutting twice changes nothing. */
+export function cutDescription(text: string): string {
+  return text.length > MAX_DESCRIPTION ? `${text.slice(0, MAX_DESCRIPTION - 1)}…` : text
+}
+
+/** `task` with its description cut as `{{task_description}}` cuts it: all of it a prompt can use.
+ *  The worker lists tasks this way and the panel sends them this way, because Orca refuses a
+ *  message between them that is too large (`too_large`). */
+export function withCutDescription(task: Task): Task {
+  return { ...task, description: cutDescription(task.description) }
 }

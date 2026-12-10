@@ -3,6 +3,7 @@ import type { JsonValue } from 'orca'
 import type { AgentsResult, SetupAgentsResult, Task, TaskList, TaskWorktree } from './protocol'
 import * as panel from './panel'
 import { SAVE_DELAY_MS } from './settings-save'
+import { MAX_DESCRIPTION } from './template'
 
 /** The views the running test mounted and hasn't unmounted. A view left mounted keeps the panel's
  *  poll, a real `setInterval`, running, and then `orca plugin test` never exits. */
@@ -1465,6 +1466,24 @@ test("Run here launches the agent chosen on each card among the agents of the se
   await view.press(runHereButton('#42'))
   await view.press(runHereButton('#7'))
   assert.deepEqual(runs.map((run) => run.agent), ['codex', 'gemini'])
+})
+
+test('Start and Run here of a task with a long description send it cut to MAX_DESCRIPTION characters, as a prompt uses it', async () => {
+  const launches: { task: Task }[] = []
+  const { view } = await showWith(
+    {
+      'tasks.load': ready([task('#42', { description: 'Steps to reproduce. '.repeat(5001) })]),
+      'task.start': (input) => (launches.push(input), { ok: true, underWay: true }),
+      'task.runHere': (input) => (launches.push(input), { ok: true })
+    },
+    stored({})
+  )
+  await view.press(runHereButton('#42'))
+  await view.press(startButton('#42'))
+  assert.deepEqual(
+    launches.map((launch) => launch.task.description.length),
+    [MAX_DESCRIPTION, MAX_DESCRIPTION]
+  )
 })
 
 test("a project agent that isn't available gives the card's Select an option labelled by its id, where it starts; another can be chosen", async () => {
