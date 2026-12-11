@@ -1,8 +1,34 @@
 # Kickoff
 
+![Kickoff's name and icon, its features in a list, and its panel listing Jira tasks with a template menu, Run here and Start.](assets/cover.png)
+
 An [Orca](https://github.com/stablyai/orca) plugin that lists the open tasks of the active project's tracker (GitHub Issues, Jira or Linear) in a side panel, and starts each one in its own worktree, linked to the task, with an agent and a prompt built from a template you write per project, or once for every project.
 
+- **Your tasks in Orca's sidebar**, with their status, labels and assignees.
+- **A linked worktree and an agent**, started for you in one click, or [run here](#run-here), in a worktree you already have.
+- **Your own branch names**, apart from the worktree's: an optional [branch template](#branch) with a type per issue type, so branches follow your convention, such as Git Flow's.
+- **[Prompt templates](#prompt-templates) that run your skills**, such as `/tdd {{task_key}}`, filled from the task's variables.
+- **Agent, model and effort** per template, or changed on a task's card for its next launch.
+- **[Filters](#filters)** in JQL, GitHub searches or Linear forms, with recipes such as board order.
+- **No credentials**: it runs `gh`, `twg` and Orca's own Jira and Linear connections (see [Requirements](#requirements)).
+
 Inspired by [rr235/orca-task-launcher](https://github.com/rr235/orca-task-launcher), which reads GitHub only.
+
+## Screenshots
+
+The panels are drawn with invented projects and tasks.
+
+![Kickoff's panel listing Jira tasks: one started in its worktree, one starting, and two with a template menu, Run here and Start.](assets/screenshots/1-tasks.png)
+
+![A task card with its agent choice open: Agent Claude, Model Opus 5.5, Effort High, and the launch arguments under them.](assets/screenshots/2-agent-choice.png)
+
+![The Prompt templates view editing a global template that runs the /tdd skill with the task's key, title and description.](assets/screenshots/3-templates.png)
+
+![The filter editor with three JQL queries: the open sprints, the future sprints, then the rest, each in rank order.](assets/screenshots/4-jira-filter.png)
+
+![A new Linear filter whose query is chosen from lists: team, state, assignee, label, project and order.](assets/screenshots/5-linear-query.png)
+
+![Project settings with Jira as the tracker, the default template, and a branch template with its types and preview.](assets/screenshots/6-project-settings.png)
 
 ## Requirements
 
