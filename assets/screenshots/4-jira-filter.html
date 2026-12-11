@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Kickoff's screenshot "Filters in JQL, in board order", the source of assets/screenshots/4-jira-filter.png (1600x1000; see
+     docs/reference.md, Plugin screenshots). The panel is drawn by hand in HTML, as on the cover, and every
+     project, task, key and name is invented. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kickoff screenshot: Jira filters</title>
+<link rel="stylesheet" href="../panel.css">
+</head>
+<body>
+  <div class="left" style="width:760px;gap:28px">
+    <h1 class="ttl">Filters in JQL, in board order</h1>
+    <p class="cap">Several queries in order: the open sprints by rank, then the next ones, then the rest. A recipe writes them for you.</p>
+  </div>
+  <div class="frame" style="left:1010px;top:64px;border-radius:20px 20px 0 0">
+    <div class="pn" style="zoom:1.5;height:624px">
+      <div class="hd"><div class="t">web · <b>Edit filter</b></div><div class="row"><span class="pb">Cancel</span><span class="pb s">Save</span></div></div><div class="f"><div class="lbl">Name</div><div class="inp">Board</div></div><div class="f"><div class="row" style="justify-content:space-between"><span>Global</span><span class="sw"><i></i></span></div></div><div class="f"><div class="row" style="justify-content:space-between"><span class="lbl">JQL</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="width:15px;height:15px;color:#9A9AA8;flex-shrink:0"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></div><div class="ta">project = WEB AND sprint in openSprints() AND (assignee IS EMPTY OR assignee = currentUser()) AND status NOT IN ("Done") ORDER BY Rank ASC</div></div><div class="f"><div class="row" style="justify-content:space-between"><span class="lbl">JQL 2</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="width:15px;height:15px;color:#9A9AA8;flex-shrink:0"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></div><div class="ta">project = WEB AND sprint in futureSprints() AND (assignee IS EMPTY OR assignee = currentUser()) ORDER BY Rank ASC</div></div><div class="f"><div class="row" style="justify-content:space-between"><span class="lbl">JQL 3</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="width:15px;height:15px;color:#9A9AA8;flex-shrink:0"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></div><div class="ta">project = WEB AND sprint IS EMPTY AND (assignee IS EMPTY OR assignee = currentUser()) ORDER BY Rank ASC</div></div><div class="ghost" style="justify-content:flex-start">+ Add JQL</div>
+    </div>
+  </div>
+</body>
+</html>

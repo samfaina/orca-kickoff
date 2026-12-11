@@ -3,13 +3,45 @@
   "id": "kickoff",
   "name": "Kickoff",
   "version": "0.7.0",
-  "description": "Stop pasting tickets into your agent. Pick a GitHub, Jira or Linear task and Kickoff starts it in a fresh worktree, with a prompt filled from your template.",
+  "description": "Your GitHub, Jira and Linear tasks in Orca's sidebar. One click starts a task in its own linked worktree, with the agent, model and prompt template you choose.",
   "license": "MIT",
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "Kickoff with the line \"Your prompt templates, one click from any GitHub, Jira or Linear task.\" and an arrow to the open template menu in its panel."
+    "alt": "Kickoff's name and icon, its features in a list, and its panel listing Jira tasks with a template menu, Run here and Start."
   },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/1-tasks.png",
+      "alt": "Kickoff's panel listing Jira tasks: one started in its worktree, one starting, and two with a template menu, Run here and Start.",
+      "caption": "Your tracker's open tasks, in Orca's sidebar"
+    },
+    {
+      "path": "assets/screenshots/2-agent-choice.png",
+      "alt": "A task card with its agent choice open: Agent Claude, Model Opus 5.5, Effort High, and the launch arguments under them.",
+      "caption": "Agent, model and effort, chosen on the card"
+    },
+    {
+      "path": "assets/screenshots/3-templates.png",
+      "alt": "The Prompt templates view editing a global template that runs the /tdd skill with the task's key, title and description.",
+      "caption": "Prompt templates that run your skills"
+    },
+    {
+      "path": "assets/screenshots/4-jira-filter.png",
+      "alt": "The filter editor with three JQL queries: the open sprints, the future sprints, then the rest, each in rank order.",
+      "caption": "Filters in JQL, in board order"
+    },
+    {
+      "path": "assets/screenshots/5-linear-query.png",
+      "alt": "A new Linear filter whose query is chosen from lists: team, state, assignee, label, project and order.",
+      "caption": "Linear queries, chosen rather than typed"
+    },
+    {
+      "path": "assets/screenshots/6-project-settings.png",
+      "alt": "Project settings with Jira as the tracker, the default template, and a branch template with its types and preview.",
+      "caption": "Tracker, default template and branch names"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.277"
   },

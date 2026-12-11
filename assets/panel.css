@@ -1,0 +1,24 @@
+/* Kickoff's panel in Orca's dark theme, drawn in HTML for the cover and the screenshots, and the
+   frame around it: the title and line on the left, on the icon's slate gradient. */
+* { box-sizing: border-box; margin: 0; }
+html, body { width: 1600px; height: 1000px; overflow: hidden; }
+body { position: relative; font-family: "Segoe UI Variable Display", "Segoe UI", Inter, system-ui, sans-serif; background: linear-gradient(135deg, #3B4A63 0%, #1A2233 70%); color: #F8FAFC; }
+.pn{--bg:#1C1C24;--fg:#E6E6EC;--mu:#9A9AA8;--bd:#34343F;--ln:#7DD3D0;--ac:#8FD0CE;--acf:#10202A;--ch:#33333D;--in:#24242D;width:320px;background:var(--bg);color:var(--fg);font:14px/1.4 "Segoe UI",Inter,system-ui,sans-serif;padding:12px;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;overflow:hidden}.pn>*{flex-shrink:0}.pn>.sel{flex:none}
+.hd{display:flex;align-items:center;justify-content:space-between;min-height:28px;gap:6px}.hd .t{font-size:15px;color:var(--mu);white-space:nowrap}.hd .t b{color:var(--fg)}.ic{display:flex;gap:12px;color:var(--mu);align-items:center}.ic svg{width:16px;height:16px}
+.inp{border:1px solid var(--bd);background:var(--in);border-radius:7px;padding:6px 10px;font-size:13.5px;white-space:nowrap;overflow:hidden}.ph{color:var(--mu)}
+.card{border:1px solid var(--bd);border-radius:8px;padding:9px;display:flex;flex-direction:column;gap:8px;flex-shrink:0}.k,.lk{color:var(--ln)}.sm{font-size:13px}.mu{color:var(--mu)}
+.bs{display:flex;gap:5px;flex-wrap:wrap}.b{border-radius:6px;padding:1px 7px;font-size:12.5px;background:var(--ch)}.b.a{background:var(--ac);color:var(--acf)}
+.row{display:flex;gap:6px;align-items:center}.sel{flex:1;min-width:0;border:1px solid var(--bd);border-radius:7px;padding:5px 10px;display:flex;justify-content:space-between;align-items:center;font-size:13.5px;background:var(--in)}.sel svg{width:13px;height:13px;color:var(--mu)}
+.btn{width:32px;height:32px;box-sizing:border-box;border:1px solid var(--bd);border-radius:7px;display:grid;place-items:center;flex-shrink:0}.btn svg{width:14px;height:14px}.btn.hot{border-color:#34D399;background:#34D399;color:#0B2A1F;box-shadow:0 0 0 4px rgba(52,211,153,.25)}
+.sum{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--mu)}.sum svg{width:12px;height:12px}.sep{height:1px;background:var(--bd);flex-shrink:0}
+.ghost{display:flex;gap:6px;align-items:center;justify-content:center;font-size:13px;padding:3px 0}.ghost svg{width:13px;height:13px}
+.spin{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--mu)}.spin svg{width:15px;height:15px}
+.f{display:flex;flex-direction:column;gap:4px;flex-shrink:0}.lbl{font-size:12.5px;color:var(--mu)}.h{font-weight:600;font-size:13px}
+.ta{border:1px solid var(--bd);background:var(--in);border-radius:7px;padding:7px 10px;font:12.5px/1.5 Consolas,monospace;white-space:pre-wrap;min-height:64px}
+.sw{width:30px;height:17px;border-radius:9px;background:var(--ch);position:relative;flex-shrink:0}.sw.on{background:var(--ac)}.sw i{position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#fff}.sw.on i{left:15px}
+.code{background:#15151B;border:1px solid var(--bd);border-radius:6px;padding:7px 9px;font:12px/1.5 Consolas,monospace;white-space:pre-wrap;color:#C7E9E7}
+.pb{border-radius:6px;padding:3px 10px;font-size:13px;border:1px solid transparent}.pb.s{background:var(--fg);color:var(--bg)}
+.call{border:1px solid var(--bd);border-radius:8px;padding:8px 10px;font-size:12.5px;background:#22222C;display:flex;flex-direction:column;gap:4px}
+.ttl{margin:0;font-size:60px;font-weight:700;letter-spacing:-0.015em;line-height:1.08}.cap{margin:0;font-size:27px;line-height:1.4;color:#A9B4C6}
+.left{position:absolute;left:100px;top:0;bottom:0;display:flex;flex-direction:column;justify-content:center}
+.frame{position:absolute;overflow:hidden;box-shadow:0 40px 90px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.08)}
