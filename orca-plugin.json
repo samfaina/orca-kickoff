@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "kickoff",
   "name": "Kickoff",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Your GitHub, Jira and Linear tasks in Orca's sidebar. One click starts a task in its own linked worktree, with the agent, model and prompt template you choose.",
   "license": "MIT",
   "icon": "assets/icon.png",
