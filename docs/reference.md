@@ -50,7 +50,7 @@ Kickoff's manifest is `orca-plugin.json`. Its shape, with the version and the te
 - `id` is kebab-case; ids starting with `orca-` are reserved. The installed identity is `<publisher>.<id>`, where the publisher is the repository owner (or `local` for a folder). Omit `publisher` (requires `>=1.4.246`).
 - Orca rejects unknown keys.
 - The manifest has a `repository` field (source repository URL, since 1.4.160) and a `homepage` field (https only, since 1.4.245) **[Verified]** (`orca skills get orca-plugin-authoring --reference references/manifest.md`, Orca 1.4.277). Kickoff sets neither. The panel can't read the manifest, so the link under Project settings to Kickoff's repository (issue #153) takes its URL from a constant, `KICKOFF_REPOSITORY_URL` in `src/about.ts`, and shows before the worker answers `about.load`.
-- `kickoff` is not used in either configured catalog (`stablyai/orca-plugins`, `stablyai/orca-community-plugins`) as of 2026-11-11. Similar plugins: `rr235.task-launcher`, `nhangen.git-issues`, `plozmun.redmine-tasks`.
+- Kickoff is listed in the community catalog, `stablyai/orca-community-plugins`, as `samfaina.kickoff`, from 0.6.0 on: see [The community catalog](#the-community-catalog). Similar plugins: `rr235.task-launcher`, `nhangen.git-issues`, `plozmun.redmine-tasks`.
 
 Capabilities and the Orca version they need **[Verified]**:
 
@@ -131,7 +131,24 @@ To release a version, with `X.Y.Z` following semantic versioning:
 2. On the updated `main`, run the checks listed in `CLAUDE.md`.
 3. Tag the merge commit and push the tag: `git tag -a vX.Y.Z -m "Kickoff X.Y.Z"`, then `git push origin vX.Y.Z`.
 4. Publish the release notes: `gh release create vX.Y.Z --verify-tag --title "Kickoff X.Y.Z" --notes-file <notes>`.
-5. Check that `orca plugin install samfaina/orca-kickoff --json`, without `--approve`, answers with `source.ref: "vX.Y.Z"`. It installs nothing without the approval.
+5. Check that `orca plugin install samfaina/orca-kickoff --json`, without `--approve`, answers with `source.ref: "vX.Y.Z"`. On a machine where Kickoff was installed from the catalog, this is another repository, so it answers `approval_required` and installs nothing. On a machine where it was installed from this repository and approved, it may install the new version, since the access is the same, as `install` from the catalog did (see [The community catalog](#the-community-catalog)) **[Assumed]**.
+6. Check that the community catalog lists the version with the tag's commit. It can take more than half an hour:
+
+   ```sh
+   gh api repos/stablyai/orca-community-plugins/contents/releases.lock.json -H "Accept: application/vnd.github.raw" | grep -A2 '"samfaina.kickoff@X.Y.Z"'
+   ```
+
+   Until it does, `orca plugin update samfaina.kickoff` doesn't find the version on a machine where Kickoff came from the catalog.
+
+#### The community catalog
+
+- The community catalog `stablyai/orca-community-plugins` is generated, not edited by hand: it lists each GitHub repository with the topic `orca-plugin`, which Kickoff's repository has. Its `releases.lock.json` records each `<plugin id>@<version>` with the commit and content hash it was first listed with. First seen wins: a version never changes, and a moved tag is refused **[Verified]** (the catalog's README, 2026-12-11).
+- It lists `samfaina.kickoff@0.6.0` (first seen 2026-11-24), `0.7.0` and `0.8.0`, each at its tag's commit. `orca-catalog.json` gives the entry's source as this repository at the newest tag (`ref: "v0.8.0"`), with the manifest's description, `minimumOrca` from `engines.orca`, and the capabilities **[Verified]** (the catalog's files, 2026-12-11).
+- How long it takes: `v0.8.0` was published at 08:15 UTC. `releases.lock.json` first saw it at 08:45, and the catalog commit that holds it is from 08:51. The catalog's commits came 20 to 40 minutes apart that morning **[Verified]** (once, 2026-12-11).
+- An install from the catalog shows in `orca plugin list --json` with `source.kind: "marketplace"`. Its files come from `stablyai/orca-community-mirror.git` at the tag's commit, `authorRepository` names this repository, and `marketplace.resolvedCommit` is the catalog commit Orca read it at **[Verified]** (Orca 1.4.304).
+- `orca plugin update` moves a catalog install "to the release their catalog offers now" **[Verified]** (`orca plugin update --help`, Orca 1.4.304). So a catalog install reaches a new version only once the catalog lists it and Orca's copy of the catalog has it.
+- Orca's copy of the catalog can be old. On 2026-12-11, with Orca 1.4.304, Orca read the community catalog at its commit of 2026-11-28 and offered 0.7.0, though the catalog had listed 0.8.0 for 15 minutes **[Verified]**. `orca plugin install` didn't refresh the copy. When Orca does refresh it, and whether `orca plugin update` does, is not known **[Assumed]**.
+- `orca plugin install samfaina.kickoff --catalog community --json` without `--approve`, with Kickoff installed from that catalog and approved, answered `ok: true` and installed the same 0.7.0 again, with the same commit and content hash: with the same access, it needs no approval **[Verified]** (Orca 1.4.304). It is not a dry run.
 
 ### Worker API
 
