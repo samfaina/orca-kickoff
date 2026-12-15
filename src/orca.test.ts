@@ -6,9 +6,11 @@ import {
   findActiveProject,
   findActiveWorktreeId,
   findTaskWorktrees,
+  launchedTerminal,
   parseProjects,
   parseWorktreePs,
   parseWorktrees,
+  terminalSwitchArgs,
   worktreeActivateArgs,
   worktreeCreateArgs
 } from './orca'
@@ -225,10 +227,28 @@ test("worktree ps gives each worktree's current branch without refs/heads/, and 
   )
 })
 
-test('agent launch runs the agent in the worktree by its id, with the prompt, focused', () => {
-  assert.deepEqual(agentLaunchArgs({ worktreeId: 'r1::/w/web', agent: 'claude', prompt: '/ship-tickets WEB-12' }), [
-    'agent', 'launch', '--agent', 'claude', '--worktree', 'id:r1::/w/web', '--prompt', '/ship-tickets WEB-12', '--focus', '--json'
+test('agent launch runs the agent in the worktree by its id, with the prompt, and without --focus', () => {
+  // --focus makes Orca refuse an OpenCode launch with agent_launch_pane_already_live (issue #210).
+  assert.deepEqual(agentLaunchArgs({ worktreeId: 'r1::/w/web', agent: 'opencode', prompt: '/ship-tickets WEB-12' }), [
+    'agent', 'launch', '--agent', 'opencode', '--worktree', 'id:r1::/w/web', '--prompt', '/ship-tickets WEB-12', '--json'
   ])
+})
+
+test('a terminal is shown by its handle', () => {
+  assert.deepEqual(terminalSwitchArgs('term_1'), ['terminal', 'switch', '--terminal', 'term_1', '--json'])
+})
+
+test("an agent launch's answer gives the handle of its terminal, null when it launched none, and throws on an error", () => {
+  const launched = (outcome: unknown) => wrap({ outcome, prompt: { delivery: 'submit', outcome: 'handed-to-terminal' }, operationId: 'op-1' })
+  assert.equal(launchedTerminal(launched({ kind: 'terminal', handle: 'term_1', paneKey: 'tab-1:leaf-1' })), 'term_1')
+  assert.equal(launchedTerminal(launched({ kind: 'chat' })), null)
+  assert.equal(launchedTerminal(launched({ kind: 'terminal' })), null)
+  assert.equal(launchedTerminal(launched({ kind: 'terminal', handle: '' })), null)
+  assert.equal(launchedTerminal(wrap({})), null)
+  assert.throws(
+    () => launchedTerminal(JSON.stringify({ ok: false, error: { code: 'agent_launch_pane_already_live', message: 'agent_launch_pane_already_live' } })),
+    /orca failed: agent_launch_pane_already_live/
+  )
 })
 
 test('an answer from worktree create is checked for errors', () => {

@@ -225,10 +225,26 @@ export function worktreeCreateArgs({ projectId, setupId, name, branch, task, age
 export type AgentLaunch = AgentLaunchFlags & { worktreeId: string; prompt: string }
 
 /** `orca agent launch` of a new agent in an existing worktree, by its `worktree list` id, with its
- *  model and effort when given (`agentFlags`), the prompt, and its tab shown (`--focus`). Orca
- *  answers at once: it doesn't wait for the agent. */
+ *  model and effort when given (`agentFlags`), and the prompt. Orca answers at once: it doesn't
+ *  wait for the agent. Without `--focus`: with it, Orca refuses an OpenCode launch with
+ *  `agent_launch_pane_already_live`, though it opens the tab, without the prompt (issue #210). So
+ *  the caller shows the new tab itself, with `terminalSwitchArgs` and `launchedTerminal`. */
 export function agentLaunchArgs({ worktreeId, agent, model, effort, prompt }: AgentLaunch): string[] {
-  return ['agent', 'launch', ...agentFlags({ agent, model, effort }), '--worktree', `id:${worktreeId}`, '--prompt', prompt, '--focus', '--json']
+  return ['agent', 'launch', ...agentFlags({ agent, model, effort }), '--worktree', `id:${worktreeId}`, '--prompt', prompt, '--json']
+}
+
+/** The handle of the terminal an `orca agent launch` answer says it started, null when it names
+ *  none, as a launch on the chat surface. An error answer or unreadable output throws. */
+export function launchedTerminal(stdout: string): string | null {
+  const result = orcaResult(stdout)
+  const outcome = isRecord(result) ? result.outcome : undefined
+  if (!isRecord(outcome) || outcome.kind !== 'terminal') return null
+  return nonEmpty(outcome.handle) ? outcome.handle : null
+}
+
+/** `orca terminal switch`, which shows a terminal's tab, selecting its worktree. */
+export function terminalSwitchArgs(handle: string): string[] {
+  return ['terminal', 'switch', '--terminal', handle, '--json']
 }
 
 export function worktreeActivateArgs(worktreeId: string): string[] {

@@ -108,7 +108,7 @@ const toTask42 = { project: web, worktreeId: task42.id, branch: 'feature/42-dark
 test("a Run here launches the agent in its destination with the prompt filled, {{branch}} the destination's branch", () => {
   assert.deepEqual(runHereLaunch({ destination: toTask42, task: issue42, agent: { ok: true, agent: 'codex' }, template: ship, keys: {} }), {
     ok: true,
-    args: ['agent', 'launch', '--agent', 'codex', '--worktree', 'id:r1::/src/web-42', '--prompt', '/ship-tickets #42 on feature/42-dark-mode in acme/web', '--focus', '--json']
+    args: ['agent', 'launch', '--agent', 'codex', '--worktree', 'id:r1::/src/web-42', '--prompt', '/ship-tickets #42 on feature/42-dark-mode in acme/web', '--json']
   })
 })
 

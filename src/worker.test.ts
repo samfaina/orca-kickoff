@@ -1220,7 +1220,7 @@ test('a Start of a Linear task already linked in Orca creates nothing, and Run h
   assert.deepEqual(await here.worker.request('task.runHere', { projectId: 'github:acme/web', task: eng12, templateId: 'default', taskWorktreeId: null }), { ok: true })
   const launch = here.calls.find((call) => call.args[0] === 'agent' && call.args[1] === 'launch')
   assert.deepEqual(launch?.args, [
-    'agent', 'launch', '--agent', 'claude', '--worktree', 'id:r1::/src/web', '--prompt', `Complete ENG-12: ${eng12.url}`, '--focus', '--json'
+    'agent', 'launch', '--agent', 'claude', '--worktree', 'id:r1::/src/web', '--prompt', `Complete ENG-12: ${eng12.url}`, '--json'
   ])
 })
 
@@ -2161,7 +2161,12 @@ const psWith = (active: 'web' | 'notes' | null, webBranch: string | null = 'refs
     ]
   })
 
-const LAUNCHED = wrap({ outcome: { kind: 'terminal' }, prompt: { delivery: 'submit', outcome: 'handed-to-terminal' } })
+const LAUNCHED = wrap({ outcome: { kind: 'terminal', handle: 'term_1', paneKey: 'tab-1:leaf-1' }, prompt: { delivery: 'submit', outcome: 'handed-to-terminal' } })
+
+/** `orca terminal switch`'s answer showing the terminal of `LAUNCHED`. */
+const SWITCHED = wrap({ focus: { handle: 'term_1', tabId: 'tab-1', worktreeId: 'r1::/src/web', navigated: true } })
+
+const switches = (calls: Call[]) => calls.filter((call) => call.args[0] === 'terminal' && call.args[1] === 'switch')
 
 const shipTemplate = (project: Record<string, unknown> = {}) => ({
   settings: {
@@ -2191,15 +2196,62 @@ const PS_STARTED = wrap({
   ]
 })
 
-test('Run here launches the agent in the active worktree with the prompt filled, {{branch}} its current branch, and creates no worktree', async () => {
-  const { worker, calls } = await start({ ...ORCA_OK, 'orca worktree ps': psWith('web', 'refs/heads/someone/spike'), 'orca agent launch': LAUNCHED }, { storage: shipTemplate() })
+test('Run here launches the agent in the active worktree with the prompt filled, {{branch}} its current branch, creates no worktree, then shows its terminal', async () => {
+  const { worker, calls } = await start(
+    { ...ORCA_OK, 'orca worktree ps': psWith('web', 'refs/heads/someone/spike'), 'orca agent launch': LAUNCHED, 'orca terminal switch': SWITCHED },
+    { storage: shipTemplate() }
+  )
   assert.deepEqual(await worker.request('task.runHere', runWeb42), { ok: true })
+  // Without --focus: with it, Orca refuses an OpenCode launch (issue #210). The switch shows the tab instead.
   assert.deepEqual(launches(calls).map((call) => call.args), [
-    ['agent', 'launch', '--agent', 'claude', '--worktree', 'id:r1::/src/web', '--prompt', '/ship-tickets #42 on someone/spike in acme/web', '--focus', '--json']
+    ['agent', 'launch', '--agent', 'claude', '--worktree', 'id:r1::/src/web', '--prompt', '/ship-tickets #42 on someone/spike in acme/web', '--json']
   ])
+  assert.deepEqual(switches(calls).map((call) => call.args), [['terminal', 'switch', '--terminal', 'term_1', '--json']])
+  const order = calls.map((call) => call.args.slice(0, 2).join(' '))
+  assert.ok(order.indexOf('agent launch') < order.indexOf('terminal switch'))
   assert.equal(creates(calls).length, 0)
   assert.deepEqual(worker.posts, [])
+  assert.deepEqual(worker.logs, [])
   assert.deepEqual(await worker.request('starts.load', { projectId: 'github:acme/web' }), { starting: [] })
+})
+
+test('Run here of OpenCode launches without --focus and shows its terminal (issue #210)', async () => {
+  const { worker, calls } = await start(
+    { ...ORCA_OK, 'orca agent installed': wrap({ agents: [{ id: 'opencode', name: 'OpenCode', default: true }] }), 'orca agent launch': LAUNCHED, 'orca terminal switch': SWITCHED },
+    { storage: shipWith('opencode') }
+  )
+  assert.deepEqual(await worker.request('task.runHere', runWeb42), { ok: true })
+  assert.equal(launches(calls).length, 1)
+  assert.equal(launches(calls)[0].args.includes('--focus'), false)
+  assert.deepEqual(switches(calls).map((call) => call.args), [['terminal', 'switch', '--terminal', 'term_1', '--json']])
+})
+
+test('a Run here whose launch names no terminal selects its worktree instead', async () => {
+  const chat = wrap({ outcome: { kind: 'chat' }, worktreeId: 'r1::/src/web' })
+  const { worker, calls } = await start(
+    { ...ORCA_OK, 'orca agent launch': chat, 'orca worktree activate': wrap({ worktree: { id: 'r1::/src/web' } }) },
+    { storage: shipTemplate() }
+  )
+  assert.deepEqual(await worker.request('task.runHere', runWeb42), { ok: true })
+  assert.deepEqual(switches(calls), [])
+  assert.deepEqual(
+    calls.filter((call) => call.args[0] === 'worktree' && call.args[1] === 'activate').map((call) => call.args),
+    [['worktree', 'activate', '--worktree', 'id:r1::/src/web', '--json']]
+  )
+  assert.deepEqual(worker.logs, [])
+})
+
+test('a Run here whose agent launched still succeeds when its terminal or worktree fails to show, logging why, so a second press launches no second agent', async () => {
+  const stale = new CliError('orca failed: terminal_handle_stale')
+  const switchFails = await start({ ...ORCA_OK, 'orca agent launch': LAUNCHED, 'orca terminal switch': stale }, { storage: shipTemplate() })
+  assert.deepEqual(await switchFails.worker.request('task.runHere', runWeb42), { ok: true })
+  assert.equal(launches(switchFails.calls).length, 1)
+  assert.deepEqual(switchFails.worker.logs, ["Run here launched the agent of #42, but Orca couldn't show it: orca failed: terminal_handle_stale"])
+
+  const chat = wrap({ outcome: { kind: 'chat' } })
+  const activateFails = await start({ ...ORCA_OK, 'orca agent launch': chat, 'orca worktree activate': stale }, { storage: shipTemplate() })
+  assert.deepEqual(await activateFails.worker.request('task.runHere', runWeb42), { ok: true })
+  assert.deepEqual(activateFails.worker.logs, ["Run here launched the agent of #42, but Orca couldn't show it: orca failed: terminal_handle_stale"])
 })
 
 test('Run here in a worktree with no branch fills {{branch}} with nothing', async () => {
@@ -2229,7 +2281,7 @@ test('Run here on a started task launches in its task worktree, though another i
   assert.deepEqual(await worker.request('task.runHere', { ...runWeb42, taskWorktreeId: 'r1::/src/web-42' }), { ok: true })
   assert.deepEqual(agentChecks(calls), [['agent', 'installed', '--worktree', 'id:r1::/src/web-42', '--json']])
   assert.deepEqual(launches(calls).map((call) => call.args), [
-    ['agent', 'launch', '--agent', 'claude', '--worktree', 'id:r1::/src/web-42', '--prompt', '/ship-tickets #42 on issue-42-add-dark-mode in acme/web', '--focus', '--json']
+    ['agent', 'launch', '--agent', 'claude', '--worktree', 'id:r1::/src/web-42', '--prompt', '/ship-tickets #42 on issue-42-add-dark-mode in acme/web', '--json']
   ])
   assert.equal(creates(calls).length, 0)
 })

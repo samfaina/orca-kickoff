@@ -61,7 +61,7 @@ export type RunHere = {
 /** The `orca agent launch` of a Run here of `task` in `destination`, or why there is none: the
  *  template is gone, which says first, since the agent may be the template's, the agent doesn't
  *  resolve, or the prompt is over the limit. `{{branch}}` is the destination's current branch, only
- *  as text. `--focus` leaves the destination selected in Orca. */
+ *  as text. The worker shows the new agent after the launch, which passes no `--focus` (issue #210). */
 export function runHereLaunch({ destination, task, agent, template, keys }: RunHere): { ok: true; args: string[] } | { ok: false; message: string } {
   if (!template) return { ok: false, message: TEMPLATE_GONE }
   if (!agent.ok) return agent
