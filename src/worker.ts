@@ -14,12 +14,14 @@ import {
   findActiveProject,
   findActiveWorktree,
   findTaskWorktrees,
+  launchedTerminal,
   parseProjects,
   parseWorktreePs,
   parseWorktrees,
   PROJECT_LIST_ARGS,
   setupOf,
   startSetup,
+  terminalSwitchArgs,
   worktreeActivateArgs,
   worktreeCreateArgs,
   WORKTREE_CREATE_TIMEOUT_MS,
@@ -388,8 +390,8 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
   }
 
   /** Reads Orca and the settings, then launches the agent in the worktree the task's card showed as
-   *  its destination once `runHereDestination` and `runHereLaunch` find nothing in the way. Orca
-   *  answers the launch in under a second, so this waits for it. */
+   *  its destination once `runHereDestination` and `runHereLaunch` find nothing in the way, and
+   *  shows it (`showLaunched`). Orca answers the launch in under a second, so this waits for it. */
   async function checkAndLaunch(id: string, { projectId, task, templateId, agent: choice, taskWorktreeId }: RunHereRequest): Promise<ActionResult> {
     try {
       // The task is about to have a task worktree. The other way round needs no check: a Run here
@@ -413,10 +415,22 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
         keys: settings
       })
       if (!launch.ok) return launch
-      checkOrcaAnswer(await run('orca', launch.args))
+      const terminal = launchedTerminal(await run('orca', launch.args))
+      await showLaunched(task.key, terminal, where.destination.worktreeId)
       return { ok: true }
     } catch (error) {
       return { ok: false, message: messageOf(error) }
+    }
+  }
+
+  /** Shows the agent a Run here launched: its terminal's tab, or its worktree when the launch named
+   *  no terminal. The launch passes no `--focus` (issue #210). The agent runs by now, so a failure
+   *  is logged, not answered: an error on the card would invite a second press and a second agent. */
+  async function showLaunched(taskKey: string, terminal: string | null, worktreeId: string): Promise<void> {
+    try {
+      checkOrcaAnswer(await run('orca', terminal !== null ? terminalSwitchArgs(terminal) : worktreeActivateArgs(worktreeId)))
+    } catch (error) {
+      orca.log(`Run here launched the agent of ${taskKey}, but Orca couldn't show it: ${messageOf(error)}`)
     }
   }
 
