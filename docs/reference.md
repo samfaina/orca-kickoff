@@ -720,6 +720,38 @@ Shows the worktree in Orca **[Verified]** (help only, not run).
 - No CLI command or plugin API reads `agentLaunchChoices`. So a plugin can't tell which model a launch without `--model` will use.
 - No flag turns on the fast mode (Orca's **Fast** toggle). `chatEfforts`, such as `ultracode`, apply only on the chat surface.
 
+### OpenCode and a provider that loads late
+
+A Start or a Run here of OpenCode can begin its session on OpenCode's built-in default model, not the configured one, and the prompt then gets no answer (issue #214). The cause is a bug in OpenCode, and Kickoff can't avoid it. The facts below come from runs on macOS by a user, with Orca 1.4.312 and OpenCode 2.6.0, on a scratch project with invented task data **[Verified]**.
+
+- **How Orca starts it.**
+  - A Start (`worktree create --agent opencode --prompt`, no `--model`) runs `opencode --standalone --prompt <prompt>`. The model saved in Settings → Agents is in the `OPENCODE_CONFIG_CONTENT` variable.
+  - A multi-line prompt stays in that one argument, newlines included.
+  - Orca types the command into the terminal's shell once the shell is ready. Orca's `daemon.log` logs `startup-command-delivery` with `viaShellArgs: false` and `queuedByShellReadyBarrier: true`.
+  - `agent launch --model <id>` runs the same command, with that model.
+  - On Windows, with Orca 1.4.312 and OpenCode 2.5.1, a Start also ran `opencode --standalone --prompt` with the saved model.
+- **What fails.**
+  - The configured model belonged to a custom provider whose entry in OpenCode's config has a `package`, which OpenCode loads at run time. OpenCode's built-in `opencode` provider is ready sooner.
+  - With `--prompt`, OpenCode creates the session and sends the prompt on whatever model it has at that moment. When the custom provider hasn't loaded yet, that is the built-in default, `opencode/<free model>`. OpenCode's status row names that model from the first frame. In a run that worked, the row read `No provider selected` and then the configured model.
+  - The person's OpenCode policy allowed only the custom provider, so the turn failed at once with `Model unavailable: opencode/<free model>`, and the prompt was never answered.
+  - OpenCode's database keeps the session on that model (`session_v2.model`).
+- **How often**, each run in a new worktree:
+
+  | Launch | Failed |
+  |---|---|
+  | A Start as Kickoff does it, with a prompt of several lines | 1 of 7 |
+  | The same, with the prompt on one line | 0 of 3 |
+  | `worktree create` with no agent, then `agent launch --model <the configured model> --prompt` | 3 of 3 |
+  | `opencode --prompt` typed into a terminal from `orca terminal create`, with no `--standalone` and no `OPENCODE_CONFIG_CONTENT` | 2 of 3 |
+
+  The last row needs no Orca at all. Only with `--model` did Orca start an extra `opencode serve` in the worktree about 4 s before OpenCode. Whether that delays the provider was not tried **[Assumed]**.
+- **Why Kickoff can't avoid it.**
+  - Passing the model doesn't help (third row).
+  - Kickoff could launch OpenCode without `--prompt` and send the prompt itself once the status row names the configured model. With Default, though, Kickoff can't tell which model to wait for: no command reads `agentLaunchChoices` (above).
+  - Sending the prompt at the first status row loses it. Tried on Windows with Orca 1.4.312 and OpenCode 2.5.1: a prompt sent with `orca terminal send` as soon as the row read `No provider selected` opened OpenCode's dialog to connect a provider, and no session was created.
+- **The fix belongs in OpenCode:** `--prompt` should wait for the configured providers to load.
+- **Until then**, in the OpenCode tab, choose the configured model and send the prompt again **[Assumed]**.
+
 ### Orca's default agent
 
 Until Orca 1.4.271's `orca agent installed` (above), no CLI command or plugin API exposed it; `orca settings` and `orca config` are unknown commands **[Verified]**. Since issue #140 Kickoff reads it from there (ADR-0004), as the agent marked `default`. Before, it read the private data below, which is kept here as a record; no code reads it now. It is stored in Orca's private data:
