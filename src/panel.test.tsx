@@ -473,7 +473,7 @@ function nodesIn(node: TreeSnapshot | string | null, match: (node: TreeSnapshot)
 /** The card of the task `key`: the bordered `Box` around the link to it. */
 function cardOf(view: TestPanel, key: string): TreeSnapshot {
   const holdsKey = (node: TreeSnapshot) => nodesIn(node, (inner) => inner.type === 'Link' && wordsOf(inner) === key).length > 0
-  const [card] = nodesIn(view.tree(), (node) => node.type === 'Box' && node.props?.border !== undefined && holdsKey(node))
+  const [card] = nodesIn(view.tree(), (node) => node.type === 'Box' && (node.props?.border === true || node.props?.border === 'accent') && holdsKey(node))
   assert.ok(card, `no card for ${key}`)
   return card
 }
