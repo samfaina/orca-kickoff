@@ -473,7 +473,7 @@ function nodesIn(node: TreeSnapshot | string | null, match: (node: TreeSnapshot)
 /** The card of the task `key`: the bordered `Box` around the link to it. */
 function cardOf(view: TestPanel, key: string): TreeSnapshot {
   const holdsKey = (node: TreeSnapshot) => nodesIn(node, (inner) => inner.type === 'Link' && wordsOf(inner) === key).length > 0
-  const [card] = nodesIn(view.tree(), (node) => node.type === 'Box' && node.props?.border === true && holdsKey(node))
+  const [card] = nodesIn(view.tree(), (node) => node.type === 'Box' && node.props?.border !== undefined && holdsKey(node))
   assert.ok(card, `no card for ${key}`)
   return card
 }
@@ -552,6 +552,21 @@ test('a card with a worktree shows its key and title, then the worktree as a tru
     assert.equal(nodesIn(card, (node) => node.key === `start:${key}`).length, 0)
     await view.unmount()
   }
+})
+
+test("a started card draws its border in the theme's accent, and a card not started the plain border, in the loaded list and in the tracker's results", async () => {
+  const worktrees = { '#42': started }
+  const { view } = await showSearching(ready([task('#42'), task('#7')], { worktrees }), () => ready([task('#42'), task('#90')], { worktrees }))
+  assert.equal(cardOf(view, '#42').props?.border, 'accent')
+  assert.equal(cardOf(view, '#7').props?.border, true)
+
+  await view.type(searchField, 'dark')
+  await view.submit(searchField)
+  assert.deepEqual(keysShown(view, ['#42', '#7', '#90']), ['#42', '#90'])
+  assert.equal(cardOf(view, '#42').props?.border, 'accent')
+  assert.equal(cardOf(view, '#90').props?.border, true)
+  assert.deepEqual(view.warnings, [])
+  await view.unmount()
 })
 
 /** The words of the one line of the card of `key` that `pattern` matches, or null when it has none. */
@@ -3765,7 +3780,7 @@ test('a started task opens its worktree in Orca from the link', async () => {
   assert.deepEqual(opened, [{ worktreeId: 'r1::/src/web-42' }])
 })
 
-test('a spinner shows on the card while it starts', async () => {
+test("a spinner shows on the card while it starts, with the plain border until the worktree shows and the accent's after", async () => {
   const start = held()
   const { view } = await showWith({
     'tasks.load': ready([task('#42')]),
@@ -3778,10 +3793,13 @@ test('a spinner shows on the card while it starts', async () => {
   const pressed = view.press({ testId: 'start:#42' })
   await drawn(view, { type: 'Spinner', label: 'Starting #42' })
   const buttonWhileStarting = view.find({ testId: 'start:#42' })
+  const borderWhileStarting = cardOf(view, '#42').props?.border
   start.release()
   await pressed
   assert.equal(buttonWhileStarting, null)
+  assert.equal(borderWhileStarting, true)
   assert.equal(view.find({ type: 'Spinner', label: 'Starting #42' }), null)
+  assert.equal(cardOf(view, '#42').props?.border, 'accent')
 })
 
 const CAN_TAKE_A_MINUTE = /Creating the worktree can take a minute/
