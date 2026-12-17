@@ -3258,7 +3258,8 @@ function assigneeLine(task: Task): string | null {
  *  assignees; the agent; the template, Run here, and Start while there is no worktree; the summary
  *  of the agent choice a launch uses. While a Start or a Run here is under way, a spinner takes the
  *  place of the launch row and the summary. Run here launches in the worktree the card shows, else
- *  in the selected one. */
+ *  in the selected one. A started task's card, one with a task worktree, draws its border in the
+ *  theme's accent; the worktree's row still says it is started, so the colour replaces nothing. */
 function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: string; worktrees: Record<string, TaskWorktree> | null }) {
   // Every GitHub task is open, so its status says nothing.
   const status = task.tracker !== 'github' ? task.status : null
@@ -3269,7 +3270,7 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
   const assignees = assigneeLine(task)
   const agent = worktree ? agentLine(worktree, read(agentStarting)[task.key] === projectId) : null
   return (
-    <Box border radius="md" padding="sm" direction="column" gap="sm" shrink={false}>
+    <Box border={worktree ? 'accent' : true} radius="md" padding="sm" direction="column" gap="sm" shrink={false}>
       <Text>
         <Link href={task.url}>{task.key}</Link> {task.title}
       </Text>
