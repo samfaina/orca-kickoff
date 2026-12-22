@@ -525,20 +525,24 @@ test('a Jira card without a worktree shows its status as an accent badge before 
 /** A started task's worktree, running `claude`. */
 const started = { worktreeId: 'r1::/src/web-42', name: 'issue-42-add-dark-mode', agent: 'claude', setup: SETUP }
 
-test('a card with a worktree shows its key and title, then the worktree as a truncated link, then its agent, then the launch row without Start, then the summary', async () => {
+test('a card with a worktree shows its key and title, then its status and labels, then the worktree as a truncated link, then its agent, then the launch row without Start, then the summary', async () => {
+  const ui = { text: 'ui', tone: undefined }
   const cases = [
-    { key: '#42', list: ready([task('#42', { labels: ['ui'] })], { worktrees: { '#42': started } }) },
+    { key: '#42', badges: [ui], list: ready([task('#42', { labels: ['ui'] })], { worktrees: { '#42': started } }) },
     {
       key: 'WEB-12',
+      badges: [{ text: 'In Progress', tone: 'accent' }, ui],
       list: ready([task('WEB-12', { tracker: 'jira', status: 'In Progress', labels: ['ui'] })], { provider: 'jira-twg', worktrees: { 'WEB-12': started } })
     }
   ]
-  for (const { key, list } of cases) {
+  for (const { key, badges, list } of cases) {
     const view = await show(list)
     const card = cardOf(view, key)
-    const [heading, name, agent, row, summary, ...rest] = elementsIn(card)
+    const [heading, meta, name, agent, row, summary, ...rest] = elementsIn(card)
     assert.ok(isSummary(summary, key))
     assert.equal(wordsOf(heading), `${key} Task ${key}`)
+    assertProps(meta, { direction: 'row', wrap: true, gap: 'xs', align: 'center' })
+    assert.deepEqual(badgesIn(meta), badges)
     assert.equal(name.type, 'Text')
     assert.equal(name.props?.truncate, true)
     assert.deepEqual(
@@ -548,7 +552,6 @@ test('a card with a worktree shows its key and title, then the worktree as a tru
     assert.equal(wordsOf(agent), 'Agent: claude')
     assert.equal(nodesIn(row, (node) => node.key === `run-here:${key}`).length, 1)
     assert.deepEqual(rest, [])
-    assert.deepEqual(badgesIn(card), [])
     assert.equal(nodesIn(card, (node) => node.key === `start:${key}`).length, 0)
     await view.unmount()
   }
@@ -599,7 +602,7 @@ test('a card with several assignees names them all, in the order the tracker giv
   assert.equal(assigneeShown(view, '#42'), 'Assignees: octocat, hubot, monalisa')
 })
 
-test('a card shows its assignee on GitHub and Jira, after the status and labels or after the worktree, before the agent', async () => {
+test('a card shows its assignee on GitHub and Jira, after the status and labels and the worktree, before the agent', async () => {
   const github = task('#42', { assignees: ['octocat'] })
   const jira = task('WEB-12', { tracker: 'jira', status: 'In Progress', assignees: ['Ana Example'] })
   const cases = [
@@ -609,7 +612,7 @@ test('a card shows its assignee on GitHub and Jira, after the status and labels 
     {
       key: 'WEB-12',
       list: ready([jira], { provider: 'jira-twg', worktrees: { 'WEB-12': started } }),
-      rows: ['WEB-12 Task WEB-12', 'issue-42-add-dark-mode', 'Assignee: Ana Example', 'Agent: claude', '', '']
+      rows: ['WEB-12 Task WEB-12', 'In Progress', 'issue-42-add-dark-mode', 'Assignee: Ana Example', 'Agent: claude', '', '']
     }
   ]
   for (const { key, list, rows } of cases) {

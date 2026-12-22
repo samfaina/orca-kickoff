@@ -76,7 +76,7 @@ Each task shows as a card with its key and title, then its labels, after its sta
 2. links it to the task in Orca, so Orca shows the task on the worktree, and an agent in it finds a Linear issue with `orca linear issue --current`;
 3. launches the agent chosen for the task in it, with the prompt filled from the chosen template.
 
-Creating the worktree can take a minute. Once it exists, the card shows the worktree, as a link that opens it, the assignees, and the agent running in it, and the task can't be started again, but it can be [run here](#run-here), in that worktree.
+Creating the worktree can take a minute. Once it exists, the card also shows the worktree, as a link that opens it, under the labels, and the agent running in it, under the assignees, and the task can't be started again, but it can be [run here](#run-here), in that worktree.
 
 Every card has a launch row with the template `Select` (with two templates or more) and two buttons, or only Run here once the task is started:
 
