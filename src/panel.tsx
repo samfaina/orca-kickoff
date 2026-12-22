@@ -3254,7 +3254,7 @@ function assigneeLine(task: Task): string | null {
   return `${task.assignees.length === 1 ? 'Assignee' : 'Assignees'}: ${task.assignees.join(', ')}`
 }
 
-/** One row per part: the key and the whole title; the worktree, or the status and labels; the
+/** One row per part: the key and the whole title; the status and labels; the worktree; the
  *  assignees; the agent; the template, Run here, and Start while there is no worktree; the summary
  *  of the agent choice a launch uses. While a Start or a Run here is under way, a spinner takes the
  *  place of the launch row and the summary. Run here launches in the worktree the card shows, else
@@ -3274,17 +3274,18 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
       <Text>
         <Link href={task.url}>{task.key}</Link> {task.title}
       </Text>
-      {worktree ? (
-        <Text size="sm" truncate>
-          <Link onPress={() => void openWorktree(task.key, worktree.worktreeId)}>{worktree.name}</Link>
-        </Text>
-      ) : status || task.labels.length > 0 ? (
+      {status || task.labels.length > 0 ? (
         <Box direction="row" wrap gap="xs" align="center">
           {status ? <Badge tone="accent">{status}</Badge> : null}
           {task.labels.map((label) => (
             <Badge key={label}>{label}</Badge>
           ))}
         </Box>
+      ) : null}
+      {worktree ? (
+        <Text size="sm" truncate>
+          <Link onPress={() => void openWorktree(task.key, worktree.worktreeId)}>{worktree.name}</Link>
+        </Text>
       ) : null}
       {assignees !== null ? (
         <Text size="sm" muted>
