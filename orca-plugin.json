@@ -13,7 +13,7 @@
   "screenshots": [
     {
       "path": "assets/screenshots/1-tasks.png",
-      "alt": "Kickoff's panel listing Jira tasks: one started in its worktree, one starting, and two with a template menu, Run here and Start.",
+      "alt": "Kickoff's panel listing Jira tasks: one started in its worktree, one starting, and one with a template menu, Run here and Start.",
       "caption": "Your tracker's open tasks, in Orca's sidebar"
     },
     {

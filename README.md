@@ -18,7 +18,7 @@ Inspired by [rr235/orca-task-launcher](https://github.com/rr235/orca-task-launch
 
 The panels are drawn with invented projects and tasks.
 
-![Kickoff's panel listing Jira tasks: one started in its worktree, one starting, and two with a template menu, Run here and Start.](assets/screenshots/1-tasks.png)
+![Kickoff's panel listing Jira tasks: one started in its worktree, one starting, and one with a template menu, Run here and Start.](assets/screenshots/1-tasks.png)
 
 ![A task card with its agent choice open: Agent Claude, Model Opus 5.5, Effort High, and the launch arguments under them.](assets/screenshots/2-agent-choice.png)
 
