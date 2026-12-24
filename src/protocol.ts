@@ -68,8 +68,8 @@ export function taskOnMachine(project: ProjectOnMachine, taskKey: string): strin
   return `${machineKey(project)}\n${taskKey}`
 }
 
-/** Why Start and Run here are off for a project on a paired server. */
-export const NO_LAUNCH_ON_SERVER = "Kickoff can't start or run tasks on a paired server yet."
+/** Why Run here is off for a project on a paired server. */
+export const NO_RUN_HERE_ON_SERVER = "Kickoff can't run tasks here on a paired server yet."
 
 /** Each provider's configuration, kept separately so switching provider and back loses nothing:
  *  how it reads the tracker. What it lists is a filter, which belongs to the tracker. */

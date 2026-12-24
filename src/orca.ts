@@ -173,7 +173,8 @@ export function setupOf(worktree: Pick<OrcaWorktree, 'id' | 'setupId'>): string 
 /** Where a Start creates a task worktree of `project`, and the worktree its setup's agents are read
  *  on: the project host setup of the worktree selected in Orca, `selectedId`, when that is one of
  *  `project`'s, else the project's only setup, the one of its main worktrees. Without one, why it
- *  creates nothing: the person may have selected another project's worktree since the list loaded. */
+ *  creates nothing: the person may have selected another project's worktree, or one on another
+ *  machine, since the list loaded. */
 export function startSetup(
   project: ProjectRef,
   taskKey: string,
