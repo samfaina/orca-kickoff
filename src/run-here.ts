@@ -2,7 +2,7 @@
 // worker reads Orca, the agents of the destination's project host setup and the chosen agent's
 // models there, and runs the launch.
 import type { AgentResolution } from './agent-choice'
-import { agentLaunchArgs, findTaskWorktrees, type OrcaWorktree, type OrcaWorktreeStatus } from './orca'
+import { agentLaunchArgs, findTaskWorktrees, findWorktree, type OrcaWorktree, type OrcaWorktreeStatus } from './orca'
 import type { ProjectRef, PromptTemplate, Task, TrackerKeys } from './protocol'
 import { buildPrompt, TEMPLATE_GONE } from './template'
 
@@ -34,12 +34,12 @@ export function runHereDestination({ projectId, task, taskWorktreeId, projects, 
   const started = findTaskWorktrees(task.tracker, projectId, worktrees, statuses)[task.key]
   if (taskWorktreeId !== null) {
     if (started?.worktreeId === taskWorktreeId) return { ok: true, destination: { project, worktreeId: taskWorktreeId, branch: branchOf(taskWorktreeId) } }
-    const shownName = worktrees.find((candidate) => candidate.id === taskWorktreeId)?.name ?? ''
+    const shownName = findWorktree(worktrees, taskWorktreeId)?.name ?? ''
     const message = shownName !== '' ? `${shownName} is no longer ${task.key}'s task worktree.` : `${task.key}'s task worktree is gone.`
     return { ok: false, message: `${message} Reload the tasks.` }
   }
   if (selectedId === null) return { ok: false, message: `No worktree is selected in Orca. Select a worktree of ${project.name} to run ${task.key} here.` }
-  const worktree = worktrees.find((candidate) => candidate.id === selectedId)
+  const worktree = findWorktree(worktrees, selectedId)
   if (worktree?.projectId !== projectId) {
     return { ok: false, message: `The worktree selected in Orca isn't one of ${project.name}. Select a worktree of ${project.name} to run ${task.key} here.` }
   }

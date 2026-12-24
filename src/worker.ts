@@ -14,6 +14,7 @@ import {
   findActiveProject,
   findActiveWorktreeId,
   findTaskWorktrees,
+  findWorktree,
   launchedTerminal,
   parseProjects,
   parseWorktreePs,
@@ -124,8 +125,8 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   /** Run heres still running, by project and task, so a second one joins the first. */
   const runningHere = new Map<string, Promise<ActionResult>>()
 
-  /** Runs the tools for a project on the machine `server`. Every command goes through it, or
-   *  through the `run` of a Selection: nothing else calls `runCli`. */
+  /** The runner bound to the machine `server`. Every command goes through one, or through the `run`
+   *  of a Selection: nothing else uses `runCli`. */
   const runOn = (server: string | null): RunCli => runOnMachine(runCli, server)
 
   /** Finds the worktree selected in Orca. This is the only place that does: whatever needs the
@@ -159,7 +160,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   async function loadAgents(): Promise<SetupAgentsResult> {
     try {
       const { run, selectedId, projects, worktrees, statuses } = await readOrca()
-      const selected = worktrees.find((worktree) => worktree.id === selectedId)
+      const selected = findWorktree(worktrees, selectedId)
       if (!selected) return { kind: 'error', message: NO_ACTIVE_WORKTREE }
       const project = projects.find((candidate) => candidate.id === selected.projectId)
       // Settings that can't be read leave out the task worktrees: their cards then offer no agent.
@@ -456,7 +457,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   async function activeProjectId(): Promise<ActiveProjectResult> {
     try {
       const { selectedId, worktrees } = await readSelection()
-      const selected = worktrees.find((worktree) => worktree.id === selectedId)
+      const selected = findWorktree(worktrees, selectedId)
       return { projectId: selected?.projectId ?? null, setup: selected ? setupOf(selected) : null }
     } catch (error) {
       return { kind: 'error', message: messageOf(error) }

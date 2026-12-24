@@ -109,9 +109,15 @@ export function findActiveWorktreeId(statuses: OrcaWorktreeStatus[]): string | n
   return statuses.find((row) => row.isActive)?.worktreeId ?? null
 }
 
-/** The project of the selected worktree, `selectedId`, or null when no worktree is selected. */
+/** The worktree with the id `id`, such as the selected one's, or undefined when none has it. */
+export function findWorktree(worktrees: OrcaWorktree[], id: string | null): OrcaWorktree | undefined {
+  return worktrees.find((worktree) => worktree.id === id)
+}
+
+/** The project of the selected worktree, `selectedId`, or null when none is selected or Orca doesn't
+ *  list it. */
 export function findActiveProject(projects: ProjectRef[], worktrees: OrcaWorktree[], selectedId: string | null): ProjectRef | null {
-  const selected = worktrees.find((worktree) => worktree.id === selectedId)
+  const selected = findWorktree(worktrees, selectedId)
   return projects.find((project) => project.id === selected?.projectId) ?? null
 }
 
@@ -162,7 +168,7 @@ export function startSetup(
   worktrees: OrcaWorktree[],
   selectedId: string | null
 ): { ok: true; worktreeId: string; setupId: string | null } | { ok: false; message: string } {
-  const selected = worktrees.find((worktree) => worktree.id === selectedId)
+  const selected = findWorktree(worktrees, selectedId)
   if (selected?.projectId === project.id) return { ok: true, worktreeId: selected.id, setupId: selected.setupId }
   const mains = worktrees.filter((worktree) => worktree.projectId === project.id && worktree.isMain)
   if (mains.length === 0) return { ok: false, message: `Orca lists no main worktree of ${project.name}.` }
