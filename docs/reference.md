@@ -517,7 +517,7 @@ Check `providerIdentity.provider === 'github'`, not just `owner` and `repo`.
 `result.worktrees[]`: `{ worktreeId, isActive: boolean, displayName, branch, repo, status, linkedIssue, agents: [{ agentType, state, paneKey, prompt, mainAgent }] }` **[Verified]**.
 
 - `worktreeId` matches `id` in `worktree list`.
-- Exactly one row has `isActive: true`, and it matches `orca worktree show --worktree active`.
+- With a local worktree selected and one Orca window open, exactly one row has `isActive: true`, and it matches `orca worktree show --worktree active`. With a paired server's worktree selected, no row has it (see [Paired servers](#paired-servers)). Each further Orca window also marks its own worktree, so several rows can be active **[Verified]** (`getSecondaryWindowActiveWorkspaces`, in Orca's source at `v1.4.320`; not seen).
 - `agents` may be `[]`.
 - `branch` is the worktree's current branch as a full ref, `refs/heads/<name>`, on every row seen **[Verified]** (Orca 1.4.265, issue #132). A Run here's `{{branch}}` drops the `refs/heads/`, so it reads like a Start's. A detached worktree, or one with no branch, was not seen: Kickoff reads a missing, `null` or empty `branch` as no branch **[Assumed]**.
 - Rows have many more fields, such as `workspaceKind`, `path`, `displayName`, `linkedIssue` and `linkedItems` **[Verified]**; Kickoff reads only those above. They carry `hostId` but not `projectHostSetupId` **[Verified]** (Orca 1.4.301, issue #192): a worktree's setup comes from `worktree list`.
@@ -632,6 +632,31 @@ To try this from Git Bash, set `MSYS_NO_PATHCONV=1`: otherwise MSYS turns an arg
 ### `orca worktree activate --worktree id:<id> --json`
 
 Shows the worktree in Orca **[Verified]** (help only, not run).
+
+### Paired servers
+
+What the `orca` CLI gives for a paired server (issue #224, [ADR-0006](adr/0006-reach-paired-servers-from-this-machines-worker.md)). S is Orca's public source at the tag named.
+
+- `orca environment list` and the global `--environment <id or name>` are in Orca at `v1.4.277`, Kickoff's minimum version (`src/cli/specs/environment.ts`, `src/cli/discovery/flag-help-text.ts`) **[Verified]** (S).
+- `orca environment list --json` answers `result.environments`, `[]` with no paired server **[Verified]** (Orca 1.4.320 on Windows). It reads this machine's own pairing store and doesn't contact the servers **[Verified]** (S, `v1.4.277`).
+- **Focused workspace.** `workspace.readContext` looks a paired server's worktree up in the server rows the desktop holds, and gives its raw id, `<repoId>::<path>`: the `id` of `worktree list`. A local worktree with an identity comes as `identity:<key>` instead, where `<key>` is `identity.key` of its `worktree list` row **[Verified]** (S, `v1.4.320`: `cachedWorkspaceContext` in `mobile-relay-host-catalog.ts`, `pluginWorkspaceId`). Seen in a real paired window too **[Verified]** (Orca 1.4.321 on Linux, connected to a server with Orca 1.4.320 on Windows, issue #224): over 15 changes of selection, between local worktrees and the server's and between worktrees of two projects of the server, each id was found in the `worktree list` of one of the two machines, and the four the maintainer compared with the sidebar matched. `stablyai/orca#47227`, which reports on 1.4.292 that the selection can stay on the previous worktree, was not reproduced.
+  - One of those changes, back to a worktree of the server 1.3 s after leaving it, was logged with no `workspace.changed` of its own: a read of `workspace.readContext` gave it. Whether Orca sent no event, or two reads of the check's own plugin overlapped, is not known **[Assumed]**. Kickoff's regular check covers both, so it must not depend on the event alone.
+- **Active rows.** With a server's worktree selected, this machine's own `worktree ps` has no row with `isActive: true`; with a local one, it has one. The server's `worktree ps --environment` kept the same active row throughout, whatever was selected on this machine: it is the selection of the server's own window **[Verified]** (same two machines).
+- **Rows.** The server's `worktree list` gives `hostId: 'local'` for its own worktrees **[Verified]** (same two machines).
+- **Project id.** A repository with a GitHub remote has the same project id on both machines, `github:<owner>/<repo>` **[Verified]** (same two machines, one repository). A project whose id is `repo:<uuid>` has a different one on each machine **[Assumed]**.
+- **Create on the server.** `worktree create --environment <id> --project-host-setup <id> --name <name> --issue <n> --no-parent --agent <id> --prompt <text> --json` made the worktree on the server in 1.8 s, linked to the issue, and its agent got the whole prompt and answered. `result` has `worktree`, `lineage`, `workspaceLineage`, `crossStoreLineage` and `launch`, with `launch.outcome.kind: 'structured'`. The worktree appeared by itself in the sidebar of the machine that ran the command, but not in that machine's own `worktree list` **[Verified]** (same two machines, Claude Code).
+- **Time.** With the server on, `status`, `worktree list`, `worktree ps`, `project list` and `agent installed` with `--environment`, run at once, took 0.3 to 0.6 s each, against 0.2 to 0.5 s on this machine **[Verified]** (same two machines).
+- **Server that can't be reached** **[Verified]** (Orca CLI 1.4.320 on Windows, with invented pairing codes passed as `--pairing-code`, so not with a saved server that was turned off: that it answers the same is **[Assumed]**). `worktree list`, `worktree ps` and `agent installed` exit 1 with `error.code: 'remote_runtime_unavailable'`:
+
+  | Case | Time | `error.message` |
+  | --- | --- | --- |
+  | The machine refuses the connection, or its name doesn't resolve | under 0.2 s | `Could not connect to the remote Orca runtime.` |
+  | Nothing answers at the address | 12 s | `Could not connect to the remote Orca runtime at ws://192.0.2.10:6768: the host did not answer, so anything running on it is unverifiable.` |
+
+  - The second message holds the server's address, so Kickoff must not log it.
+  - The 12 s are `REMOTE_RUNTIME_CONNECT_TIMEOUT_MS`, the same at `v1.4.277` (S). They fit in Kickoff's 20 s for an `orca` command. Two such commands in a row take 24 of the 30 s a `plugin.request` has by default, and three don't fit.
+- **Unknown server.** `--environment` with a name or id that isn't saved exits 1 with `invalid_argument`, "Unknown Orca server in --environment <name>: …" **[Verified]** (Orca 1.4.320).
+- **Server with an Orca that is too old.** The CLI asks for the server's status before the command, and refuses with `incompatible_runtime`, "The selected Orca server is too old for this client. Update Orca on the server. Server protocol <n>, client requires server protocol <n>.". When this machine's Orca is the old one, the code is the same and the message starts with "This Orca client is too old for the selected server." **[Verified]** (S, `v1.4.277` and `v1.4.320`; not run against an old server). Both tags speak protocol 3 and accept servers from protocol 2.
 
 ### `orca tab create`
 
