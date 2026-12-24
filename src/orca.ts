@@ -109,25 +109,10 @@ export function findActiveWorktreeId(statuses: OrcaWorktreeStatus[]): string | n
   return statuses.find((row) => row.isActive)?.worktreeId ?? null
 }
 
-/** The active worktree's row of `worktree list`, or undefined when no worktree is active. */
-export function findActiveWorktree(worktrees: OrcaWorktree[], statuses: OrcaWorktreeStatus[]): OrcaWorktree | undefined {
-  const id = findActiveWorktreeId(statuses)
-  return worktrees.find((candidate) => candidate.id === id)
-}
-
-/** The project id of the active worktree, or null when no worktree is active. */
-export function findActiveProjectId(worktrees: OrcaWorktree[], statuses: OrcaWorktreeStatus[]): string | null {
-  return findActiveWorktree(worktrees, statuses)?.projectId ?? null
-}
-
-/** The project of the active worktree, or null when no worktree is active. */
-export function findActiveProject(
-  projects: ProjectRef[],
-  worktrees: OrcaWorktree[],
-  statuses: OrcaWorktreeStatus[]
-): ProjectRef | null {
-  const id = findActiveProjectId(worktrees, statuses)
-  return projects.find((project) => project.id === id) ?? null
+/** The project of the selected worktree, `selectedId`, or null when no worktree is selected. */
+export function findActiveProject(projects: ProjectRef[], worktrees: OrcaWorktree[], selectedId: string | null): ProjectRef | null {
+  const selected = worktrees.find((worktree) => worktree.id === selectedId)
+  return projects.find((project) => project.id === selected?.projectId) ?? null
 }
 
 /** Task keys mapped to the project's task worktrees: its non-archived worktrees linked to a task
@@ -168,16 +153,16 @@ export function setupOf(worktree: Pick<OrcaWorktree, 'id' | 'setupId'>): string 
 }
 
 /** Where a Start creates a task worktree of `project`, and the worktree its setup's agents are read
- *  on: the project host setup of the worktree selected in Orca, when that is one of `project`'s,
- *  else the project's only setup, the one of its main worktrees. Without one, why it creates
- *  nothing: the person may have selected another project's worktree since the list loaded. */
+ *  on: the project host setup of the worktree selected in Orca, `selectedId`, when that is one of
+ *  `project`'s, else the project's only setup, the one of its main worktrees. Without one, why it
+ *  creates nothing: the person may have selected another project's worktree since the list loaded. */
 export function startSetup(
   project: ProjectRef,
   taskKey: string,
   worktrees: OrcaWorktree[],
-  statuses: OrcaWorktreeStatus[]
+  selectedId: string | null
 ): { ok: true; worktreeId: string; setupId: string | null } | { ok: false; message: string } {
-  const selected = findActiveWorktree(worktrees, statuses)
+  const selected = worktrees.find((worktree) => worktree.id === selectedId)
   if (selected?.projectId === project.id) return { ok: true, worktreeId: selected.id, setupId: selected.setupId }
   const mains = worktrees.filter((worktree) => worktree.projectId === project.id && worktree.isMain)
   if (mains.length === 0) return { ok: false, message: `Orca lists no main worktree of ${project.name}.` }

@@ -7,12 +7,12 @@ import { aboutKickoff, manifestUrl, type About } from './about'
 import { agentInstalledArgs, agentModelsArgs, modelsFailure, parseAgentModels, parseAvailableAgents } from './agent'
 import { agentWithModel, resolveAgent } from './agent-choice'
 import { projectBranchSettings } from './branch-settings'
-import { CliError, cleanMessage, systemRunCli, type RunCli } from './cli'
+import { CliError, cleanMessage, runOnMachine, systemRunCli, type RunCli } from './cli'
 import { startBranch, worktreeName } from './naming'
 import {
   checkOrcaAnswer,
   findActiveProject,
-  findActiveWorktree,
+  findActiveWorktreeId,
   findTaskWorktrees,
   launchedTerminal,
   parseProjects,
@@ -82,6 +82,9 @@ import { buildPrompt, findTemplate, TEMPLATE_GONE } from './template'
  *  this long, so it doesn't make a second worktree. */
 const TIMEOUT_GUARD_MS = 5 * 60_000
 
+/** The machine every project is on until Kickoff finds the ones on paired servers (#226): no server. */
+const THIS_MACHINE = null
+
 /** Why the agents of the selected worktree's setup can't be read when no worktree is selected. */
 const NO_ACTIVE_WORKTREE = "No worktree is selected in Orca, so Kickoff can't read the agents Orca can start there."
 
@@ -101,12 +104,17 @@ export default function activate(orca: OrcaWorkerApi): void {
   activateWith(orca, { run: systemRunCli(), now: Date.now, workerUrl: import.meta.url, readFile: (url) => readFile(url, 'utf8') })
 }
 
-type OrcaState = { projects: ProjectRef[]; worktrees: OrcaWorktree[]; statuses: OrcaWorktreeStatus[] }
+/** The worktree selected in Orca, by its id, null when none is, with the worktrees of the machine it
+ *  is on and `run` bound to that machine. */
+type Selection = { run: RunCli; selectedId: string | null; worktrees: OrcaWorktree[]; statuses: OrcaWorktreeStatus[] }
+
+type OrcaState = Selection & { projects: ProjectRef[] }
 
 /** `activate` with its dependencies passed in, so tests can answer for the CLIs. */
-export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFile }: WorkerDependencies): void {
-  /** The project of the last successful lookup, used when Orca can't answer. */
-  let lastProject: ProjectRef | null = null
+export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl, readFile }: WorkerDependencies): void {
+  /** The project of the last successful lookup and `run` bound to its machine, used when Orca can't
+   *  answer. */
+  let lastActive: { project: ProjectRef; run: RunCli } | null = null
   /** Starts running their quick checks, by project and task, so a second Start joins the first. */
   const checking = new Map<string, Promise<StartResult>>()
   /** Starts whose `worktree create` runs, by project and task. */
@@ -116,19 +124,27 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
   /** Run heres still running, by project and task, so a second one joins the first. */
   const runningHere = new Map<string, Promise<ActionResult>>()
 
-  async function readWorktreeState(): Promise<Omit<OrcaState, 'projects'>> {
-    const [worktrees, statuses] = await Promise.all([run('orca', WORKTREE_LIST_ARGS), run('orca', WORKTREE_PS_ARGS)])
-    return { worktrees: parseWorktrees(worktrees), statuses: parseWorktreePs(statuses) }
+  /** Runs the tools for a project on the machine `server`. Every command goes through it, or
+   *  through the `run` of a Selection: nothing else calls `runCli`. */
+  const runOn = (server: string | null): RunCli => runOnMachine(runCli, server)
+
+  /** Finds the worktree selected in Orca. This is the only place that does: whatever needs the
+   *  selected worktree takes `selectedId` from here. */
+  async function readSelection(): Promise<Selection> {
+    const run = runOn(THIS_MACHINE)
+    const [worktrees, ps] = await Promise.all([run('orca', WORKTREE_LIST_ARGS), run('orca', WORKTREE_PS_ARGS)])
+    const statuses = parseWorktreePs(ps)
+    return { run, selectedId: findActiveWorktreeId(statuses), worktrees: parseWorktrees(worktrees), statuses }
   }
 
   async function readOrca(): Promise<OrcaState> {
-    const [projects, state] = await Promise.all([run('orca', PROJECT_LIST_ARGS), readWorktreeState()])
-    return { projects: parseProjects(projects), ...state }
+    const [projects, selection] = await Promise.all([runOn(THIS_MACHINE)('orca', PROJECT_LIST_ARGS), readSelection()])
+    return { projects: parseProjects(projects), ...selection }
   }
 
   /** The agents Orca can start in the project host setup of the worktree `worktreeId`, read each
    *  time they are asked for: turning an agent off in Orca shows at once. A failure is data. */
-  async function readAgents(worktreeId: string): Promise<AgentsResult> {
+  async function readAgents(run: RunCli, worktreeId: string): Promise<AgentsResult> {
     try {
       return parseAvailableAgents(await run('orca', agentInstalledArgs(worktreeId)))
     } catch (error) {
@@ -142,8 +158,8 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
    *  worktrees. A failure is data, the whole answer's or one setup's. */
   async function loadAgents(): Promise<SetupAgentsResult> {
     try {
-      const { projects, worktrees, statuses } = await readOrca()
-      const selected = findActiveWorktree(worktrees, statuses)
+      const { run, selectedId, projects, worktrees, statuses } = await readOrca()
+      const selected = worktrees.find((worktree) => worktree.id === selectedId)
       if (!selected) return { kind: 'error', message: NO_ACTIVE_WORKTREE }
       const project = projects.find((candidate) => candidate.id === selected.projectId)
       // Settings that can't be read leave out the task worktrees: their cards then offer no agent.
@@ -154,7 +170,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       for (const { setup, worktreeId } of [{ setup: setupOf(selected), worktreeId: selected.id }, ...taskWorktrees]) {
         if (!readOn.has(setup)) readOn.set(setup, worktreeId)
       }
-      const setups = await Promise.all([...readOn].map(async ([setup, worktreeId]) => [setup, await readAgents(worktreeId)] as const))
+      const setups = await Promise.all([...readOn].map(async ([setup, worktreeId]) => [setup, await readAgents(run, worktreeId)] as const))
       return { kind: 'ready', selected: setupOf(selected), setups: Object.fromEntries(setups) }
     } catch (error) {
       return { kind: 'error', message: messageOf(error) }
@@ -163,7 +179,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
 
   /** The models of the agent `agent` in the project host setup of the worktree `worktreeId`, read
    *  each time they are asked for. A failure is data. */
-  async function readModels(agent: string, worktreeId: string): Promise<ModelsResult> {
+  async function readModels(run: RunCli, agent: string, worktreeId: string): Promise<ModelsResult> {
     try {
       return parseAgentModels(await run('orca', agentModelsArgs(agent, worktreeId)))
     } catch (error) {
@@ -174,19 +190,24 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
   /** What resolving the agent choice `chosen` for a launch in the worktree `worktreeId` needs, read
    *  together: the agents Orca can start in its setup, and the models of the chosen agent there,
    *  only when the choice names a model. */
-  async function readLaunchChoices(chosen: AgentChoice | undefined, worktreeId: string): Promise<{ agents: AgentsResult; models?: ModelsResult }> {
+  async function readLaunchChoices(
+    run: RunCli,
+    chosen: AgentChoice | undefined,
+    worktreeId: string
+  ): Promise<{ agents: AgentsResult; models?: ModelsResult }> {
     const agent = agentWithModel(chosen)
-    const [agents, models] = await Promise.all([readAgents(worktreeId), agent !== null ? readModels(agent, worktreeId) : undefined])
+    const [agents, models] = await Promise.all([readAgents(run, worktreeId), agent !== null ? readModels(run, agent, worktreeId) : undefined])
     return models ? { agents, models } : { agents }
   }
 
   /** The models of the agent `agent` in the project host setup `setup`, read on the first worktree
    *  Orca lists in it, as `agents.load` reads each setup once. A failure is data. */
   async function loadModels(agent: string, setup: string): Promise<ModelsResult> {
+    const run = runOn(THIS_MACHINE)
     try {
       const worktree = parseWorktrees(await run('orca', WORKTREE_LIST_ARGS)).find((candidate) => setupOf(candidate) === setup)
       if (!worktree) return { kind: 'error', message: NO_SETUP_WORKTREE }
-      return await readModels(agent, worktree.id)
+      return await readModels(run, agent, worktree.id)
     } catch (error) {
       return { kind: 'error', message: messageOf(error) }
     }
@@ -200,18 +221,18 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
     return projectSettings(await readStoredSettings(), projectId)
   }
 
-  /** The active project and Orca's state, or the last known project with a warning (and no
-   *  state) when Orca can't answer. */
-  async function activeProject(): Promise<{ project: ProjectRef | null; state: OrcaState | null; warning: string | null; orcaError: string | null }> {
+  /** The active project, `run` bound to its machine and Orca's state, or the last known project with
+   *  a warning (and no state) when Orca can't answer. */
+  async function activeProject(): Promise<{ project: ProjectRef | null; run: RunCli; state: OrcaState | null; warning: string | null; orcaError: string | null }> {
     try {
       const state = await readOrca()
-      const project = findActiveProject(state.projects, state.worktrees, state.statuses)
-      if (project) lastProject = project
-      return { project, state, warning: null, orcaError: null }
+      const project = findActiveProject(state.projects, state.worktrees, state.selectedId)
+      if (project) lastActive = { project, run: state.run }
+      return { project, run: state.run, state, warning: null, orcaError: null }
     } catch (error) {
-      if (!lastProject) throw error
+      if (!lastActive) throw error
       const message = messageOf(error)
-      return { project: lastProject, state: null, warning: `Using the last known project (${lastProject.name}). ${message}`, orcaError: message }
+      return { ...lastActive, state: null, warning: `Using the last known project (${lastActive.project.name}). ${message}`, orcaError: message }
     }
   }
 
@@ -234,7 +255,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       const filter = listedFilter(settings, tracker, global, filterId)
       const asRun = filterAsRun(filter, tracker, settings)
       if (!asRun.ok) return { kind: 'error', project, message: asRun.message, needsTrackerKey: true }
-      const page = await taskLister(providerId)(run, project, settings, { ...request, filter: asRun.filter })
+      const page = await taskLister(providerId)(active.run, project, settings, { ...request, filter: asRun.filter })
       const { state } = active
       return {
         kind: 'ready',
@@ -286,14 +307,9 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
 
   async function checkAndCreate(id: string, { projectId, task, templateId, agent: choice }: LaunchRequest): Promise<StartResult> {
     try {
-      const [projectsOut, worktreesOut, statusesOut] = await Promise.all([
-        run('orca', PROJECT_LIST_ARGS),
-        run('orca', WORKTREE_LIST_ARGS),
-        run('orca', WORKTREE_PS_ARGS)
-      ])
-      const project = parseProjects(projectsOut).find((candidate) => candidate.id === projectId)
+      const { run, selectedId, projects, worktrees } = await readOrca()
+      const project = projects.find((candidate) => candidate.id === projectId)
       if (!project) return { ok: false, message: `Orca has no project "${projectId}".` }
-      const worktrees = parseWorktrees(worktreesOut)
       // Already started, maybe by a Start that timed out but that Orca finished.
       if (findTaskWorktrees(task.tracker, projectId, worktrees, [])[task.key]) {
         timedOutAt.delete(id)
@@ -311,14 +327,14 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       // The worktree is created in the selected worktree's setup, or in the project's only one when
       // the selected worktree is another project's, so that setup's agents are the ones to check,
       // as the task's card offered them.
-      const where = startSetup(project, task.key, worktrees, parseWorktreePs(statusesOut))
+      const where = startSetup(project, task.key, worktrees, selectedId)
       if (!where.ok) return where
       // Never another template: the person chose this one for this task, own or global.
       const template = findTemplate(settings, globalTemplates(stored), templateId)
       if (!template) return { ok: false, message: TEMPLATE_GONE }
       // The agent choice made on the task's card, else the template's.
       const chosen = choice ?? template.agent
-      const { agents, models } = await readLaunchChoices(chosen, where.worktreeId)
+      const { agents, models } = await readLaunchChoices(run, chosen, where.worktreeId)
       const agent = resolveAgent(chosen, agents, { models, start: true })
       if (!agent.ok) return agent
       // The project's own branch settings, or the global ones, as stored, name both.
@@ -342,7 +358,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
         prompt: prompt.prompt
       })
       creating.set(id, { projectId, taskKey: task.key })
-      void createAndPostEnd(id, args, { projectId, taskKey: task.key })
+      void createAndPostEnd(run, id, args, { projectId, taskKey: task.key })
       return { ok: true, underWay: true }
     } catch (error) {
       return { ok: false, message: messageOf(error) }
@@ -352,8 +368,8 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
   /** Waits for the create, drops the Start from those under way, and posts how it ended. A post
    *  that throws is logged, and the panel learns the end from `starts.load`. It rejects only if the
    *  log throws too: then the channel to Orca is gone, and the worker exits with it. */
-  async function createAndPostEnd(id: string, args: string[], start: Omit<StartEnded, 'ok' | 'message'>): Promise<void> {
-    const result = await createWorktree(id, start.taskKey, args)
+  async function createAndPostEnd(run: RunCli, id: string, args: string[], start: Omit<StartEnded, 'ok' | 'message'>): Promise<void> {
+    const result = await createWorktree(run, id, start.taskKey, args)
     creating.delete(id)
     try {
       orca.panels.post('start.ended', { ...start, ...result })
@@ -363,7 +379,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
   }
 
   /** Runs `worktree create` and says how it ended. A timeout sets the five-minute guard. */
-  async function createWorktree(id: string, taskKey: string, args: string[]): Promise<ActionResult> {
+  async function createWorktree(run: RunCli, id: string, taskKey: string, args: string[]): Promise<ActionResult> {
     try {
       checkOrcaAnswer(await run('orca', args, { timeoutMs: WORKTREE_CREATE_TIMEOUT_MS }))
       timedOutAt.delete(id)
@@ -398,6 +414,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       // creates nothing a Start would collide with.
       if (creating.has(id) || checking.has(id)) return { ok: false, message: `${task.key} is being started. Wait for its worktree.` }
       const [state, stored] = await Promise.all([readOrca(), readStoredSettings()])
+      const { run } = state
       const where = runHereDestination({ projectId, task, taskWorktreeId, ...state })
       if (!where.ok) return where
       const settings = projectSettings(stored, projectId)
@@ -406,7 +423,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       const chosen = choice ?? template?.agent
       // The launch runs in the destination, so its setup's agents and models are the ones to check,
       // as the task's card offered them.
-      const { agents, models } = await readLaunchChoices(chosen, where.destination.worktreeId)
+      const { agents, models } = await readLaunchChoices(run, chosen, where.destination.worktreeId)
       const launch = runHereLaunch({
         destination: where.destination,
         task,
@@ -416,7 +433,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
       })
       if (!launch.ok) return launch
       const terminal = launchedTerminal(await run('orca', launch.args))
-      await showLaunched(task.key, terminal, where.destination.worktreeId)
+      await showLaunched(run, task.key, terminal, where.destination.worktreeId)
       return { ok: true }
     } catch (error) {
       return { ok: false, message: messageOf(error) }
@@ -426,7 +443,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
   /** Shows the agent a Run here launched: its terminal's tab, or its worktree when the launch named
    *  no terminal. The launch passes no `--focus` (issue #210). The agent runs by now, so a failure
    *  is logged, not answered: an error on the card would invite a second press and a second agent. */
-  async function showLaunched(taskKey: string, terminal: string | null, worktreeId: string): Promise<void> {
+  async function showLaunched(run: RunCli, taskKey: string, terminal: string | null, worktreeId: string): Promise<void> {
     try {
       checkOrcaAnswer(await run('orca', terminal !== null ? terminalSwitchArgs(terminal) : worktreeActivateArgs(worktreeId)))
     } catch (error) {
@@ -434,12 +451,12 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
     }
   }
 
-  /** The active worktree's project id and project host setup, for the panel to poll: only the two
+  /** The selected worktree's project id and project host setup, for the panel to poll: only the two
    *  Orca queries that tell them, since the panel asks every few seconds. */
   async function activeProjectId(): Promise<ActiveProjectResult> {
     try {
-      const { worktrees, statuses } = await readWorktreeState()
-      const selected = findActiveWorktree(worktrees, statuses)
+      const { selectedId, worktrees } = await readSelection()
+      const selected = worktrees.find((worktree) => worktree.id === selectedId)
       return { projectId: selected?.projectId ?? null, setup: selected ? setupOf(selected) : null }
     } catch (error) {
       return { kind: 'error', message: messageOf(error) }
@@ -448,7 +465,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
 
   async function jiraSites(): Promise<JiraSitesResult> {
     try {
-      return { kind: 'ready', sites: parseJiraSites(await run('orca', JIRA_CONNECTION_ARGS)) }
+      return { kind: 'ready', sites: parseJiraSites(await runOn(THIS_MACHINE)('orca', JIRA_CONNECTION_ARGS)) }
     } catch (error) {
       return { kind: 'error', message: messageOf(error) }
     }
@@ -460,6 +477,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
    *  settings then offer none, and the form keeps its teams and projects. Nothing here is logged:
    *  the answers carry the Linear organisations' names. */
   async function linearChoices(workspaceId: string, team = ''): Promise<LinearChoicesResult> {
+    const run = runOn(THIS_MACHINE)
     try {
       const teams = run('orca', linearTeamListArgs(workspaceId)).then(parseLinearTeams)
       if (team.trim() === '') {
@@ -486,7 +504,7 @@ export function activateWith(orca: OrcaWorkerApi, { run, now, workerUrl, readFil
 
   async function openWorktree(worktreeId: string): Promise<ActionResult> {
     try {
-      checkOrcaAnswer(await run('orca', worktreeActivateArgs(worktreeId)))
+      checkOrcaAnswer(await runOn(THIS_MACHINE)('orca', worktreeActivateArgs(worktreeId)))
       return { ok: true }
     } catch (error) {
       return { ok: false, message: messageOf(error) }

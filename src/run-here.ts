@@ -14,6 +14,8 @@ export type RunHereWhere = {
   projects: ProjectRef[]
   worktrees: OrcaWorktree[]
   statuses: OrcaWorktreeStatus[]
+  /** The id of the worktree selected in Orca, null when none is. */
+  selectedId: string | null
 }
 
 /** The worktree a Run here launches in, of `project`, and its current branch, '' when it has none. */
@@ -25,7 +27,7 @@ export type RunHereDestination = { project: ProjectRef; worktreeId: string; bran
  *  started runs in the worktree selected in Orca, which must be one of `projectId`; a card that
  *  showed none refuses when the task has been started since. It never falls back from one
  *  destination to the other. */
-export function runHereDestination({ projectId, task, taskWorktreeId, projects, worktrees, statuses }: RunHereWhere): { ok: true; destination: RunHereDestination } | { ok: false; message: string } {
+export function runHereDestination({ projectId, task, taskWorktreeId, projects, worktrees, statuses, selectedId }: RunHereWhere): { ok: true; destination: RunHereDestination } | { ok: false; message: string } {
   const project = projects.find((candidate) => candidate.id === projectId)
   if (!project) return { ok: false, message: `Orca has no project "${projectId}".` }
   const branchOf = (worktreeId: string) => statuses.find((row) => row.worktreeId === worktreeId)?.branch ?? ''
@@ -36,14 +38,13 @@ export function runHereDestination({ projectId, task, taskWorktreeId, projects, 
     const message = shownName !== '' ? `${shownName} is no longer ${task.key}'s task worktree.` : `${task.key}'s task worktree is gone.`
     return { ok: false, message: `${message} Reload the tasks.` }
   }
-  const active = statuses.find((row) => row.isActive)
-  if (!active) return { ok: false, message: `No worktree is selected in Orca. Select a worktree of ${project.name} to run ${task.key} here.` }
-  const worktree = worktrees.find((candidate) => candidate.id === active.worktreeId)
+  if (selectedId === null) return { ok: false, message: `No worktree is selected in Orca. Select a worktree of ${project.name} to run ${task.key} here.` }
+  const worktree = worktrees.find((candidate) => candidate.id === selectedId)
   if (worktree?.projectId !== projectId) {
     return { ok: false, message: `The worktree selected in Orca isn't one of ${project.name}. Select a worktree of ${project.name} to run ${task.key} here.` }
   }
   if (started) return { ok: false, message: `${task.key} already has a task worktree, ${started.name}. Reload the tasks.` }
-  return { ok: true, destination: { project, worktreeId: worktree.id, branch: active.branch } }
+  return { ok: true, destination: { project, worktreeId: worktree.id, branch: branchOf(worktree.id) } }
 }
 
 export type RunHere = {
