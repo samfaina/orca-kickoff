@@ -45,12 +45,20 @@ type Answer = string | Error | ((args: string[]) => string | Promise<string>)
 
 type Call = { tool: string; args: string[]; timeoutMs?: number }
 
+/** The answers of each paired server's Orca, by the server's id. */
+type ServerAnswers = Record<string, Record<string, Answer>>
+
+/** The paired server a command goes to, or null for this machine. */
+const serverOf = (args: string[]) => (args.includes('--environment') ? args[args.indexOf('--environment') + 1] : null)
+
 /** Answers each `<tool> <subcommand> <subcommand>` with stdout, or rejects with an error, and
- *  records every call. */
-function fakeRun(answers: Record<string, Answer>, calls: Call[]): RunCli {
+ *  records every call. An `orca` command with `--environment <id>` takes its answer from that
+ *  paired server's in `servers`, never from `answers`, this machine's. */
+function fakeRun(answers: Record<string, Answer>, calls: Call[], servers: ServerAnswers = {}): RunCli {
   return async (tool, args, options) => {
     calls.push({ tool, args, timeoutMs: options?.timeoutMs })
-    const answer = answers[[tool, ...args.slice(0, 2)].join(' ')]
+    const server = serverOf(args)
+    const answer = (server === null ? answers : (servers[server] ?? {}))[[tool, ...args.slice(0, 2)].join(' ')]
     if (answer === undefined) throw new CliError(`unexpected call: ${tool} ${args.join(' ')}`)
     if (answer instanceof Error) throw answer
     return typeof answer === 'function' ? answer(args) : answer
@@ -59,6 +67,10 @@ function fakeRun(answers: Record<string, Answer>, calls: Call[]): RunCli {
 
 type StartOptions = {
   storage?: Record<string, JsonValue>
+  /** The answers of the paired servers. */
+  servers?: ServerAnswers
+  /** The id of the workspace focused in Orca's window, as `workspace.readContext` gives it; null for none. */
+  focused?: () => string | null
   now?: () => number
   /** Makes `orca.panels.post` throw this, as a post Orca refuses would. */
   postThrows?: Error
@@ -91,10 +103,14 @@ function withFailingPost(orca: OrcaWorkerApi, error: Error): OrcaWorkerApi {
 }
 
 async function start(answers: Record<string, Answer>, options: StartOptions = {}) {
-  const { storage = {}, now = Date.now, postThrows, workerUrl = DEVELOPMENT_WORKER, files = {} } = options
-  const host = mockHost({ capabilities: ['storage:own', 'workspace:read'], storage })
+  const { storage = {}, now = Date.now, postThrows, workerUrl = DEVELOPMENT_WORKER, files = {}, servers = {}, focused = () => null } = options
+  const readContext = () => {
+    const workspaceId = focused()
+    return workspaceId === null ? null : { workspaceId, branch: 'main', displayName: 'main', terminals: [] }
+  }
+  const host = mockHost({ capabilities: ['storage:own', 'workspace:read'], storage, results: { 'workspace.readContext': readContext } })
   const calls: Call[] = []
-  let run = fakeRun(answers, calls)
+  let run = fakeRun(answers, calls, servers)
   const worker = await mountWorker(
     {
       default: (orca) =>
@@ -107,7 +123,7 @@ async function start(answers: Record<string, Answer>, options: StartOptions = {}
     },
     { host }
   )
-  return { worker, calls, answer: (next: Record<string, Answer>) => (run = fakeRun(next, calls)) }
+  return { worker, calls, answer: (next: Record<string, Answer>, nextServers = servers) => (run = fakeRun(next, calls, nextServers)) }
 }
 
 const creates = (calls: Call[]) => calls.filter((call) => call.args[0] === 'worktree' && call.args[1] === 'create')
@@ -2463,4 +2479,272 @@ test("about.load answers null and logs why when the manifest can't be read or ha
 test('worktree.open answers a failure as data', async () => {
   const { worker } = await start({ 'orca worktree activate': new CliError('orca failed: No worktree matches.') })
   assert.deepEqual(await worker.request('worktree.open', { worktreeId: 'gone' }), { ok: false, message: 'orca failed: No worktree matches.' })
+})
+
+/** `orca worktree ps` of this machine while no worktree of it is selected, as when a paired server's is. */
+const PS_NONE_SELECTED = wrap({ worktrees: [{ worktreeId: 'r1::/src/web', isActive: false, agents: [] }] })
+
+const STUDIO = { id: 'env-studio', name: 'studio.example.com:6768' }
+const ATTIC = { id: 'env-attic', name: 'attic' }
+
+/** `orca environment list` with these paired servers, as Orca gives them, with fields Kickoff ignores. */
+const environments = (...servers: { id: string; name: string }[]) =>
+  wrap({ environments: servers.map((server) => ({ ...server, runtimeId: 'rt-9', endpoints: [{ id: 'ep-1', kind: 'ws', endpoint: 'ws://192.0.2.10:6768' }] })) })
+
+/** This machine while a worktree of a paired server is selected, paired with `servers`. */
+const pairedWith = (...servers: { id: string; name: string }[]) => ({
+  ...ORCA_OK,
+  'orca worktree ps': PS_NONE_SELECTED,
+  'orca environment list': environments(...servers),
+  'gh issue list': GH_ISSUES
+})
+
+/** The Orca of the paired server studio: another copy of the web project, set up once, with a task
+ *  worktree for #42, and an api project, whose worktree is the one its own window shows. */
+const STUDIO_ORCA = {
+  'orca project list': wrap({
+    projects: [
+      { id: 'github:acme/web', displayName: 'web', providerIdentity: { provider: 'github', owner: 'acme', repo: 'web' } },
+      { id: 'github:acme/api', displayName: 'api', providerIdentity: { provider: 'github', owner: 'acme', repo: 'api' } }
+    ]
+  }),
+  'orca worktree list': wrap({
+    worktrees: [
+      { id: 's1::/srv/web', projectId: 'github:acme/web', hostId: 'local', projectHostSetupId: 'setup-studio', displayName: 'web', isArchived: false, isMainWorktree: true, linkedIssue: null, linkedItems: [] },
+      { id: 's1::/srv/web-42', projectId: 'github:acme/web', hostId: 'local', projectHostSetupId: 'setup-studio', displayName: 'studio-42', isArchived: false, linkedIssue: 42 },
+      { id: 's2::/srv/api', projectId: 'github:acme/api', hostId: 'local', projectHostSetupId: 'setup-api', displayName: 'api', isArchived: false, isMainWorktree: true, linkedIssue: null, linkedItems: [] }
+    ]
+  }),
+  'orca worktree ps': wrap({
+    worktrees: [
+      { worktreeId: 's1::/srv/web', isActive: false, agents: [] },
+      { worktreeId: 's1::/srv/web-42', isActive: false, agents: [{ agentType: 'codex', state: 'working', mainAgent: true }] },
+      { worktreeId: 's2::/srv/api', isActive: true, agents: [] }
+    ]
+  }),
+  'orca agent installed': installedAgents('codex')
+}
+
+/** Each command as `<tool> <subcommand> <subcommand>`, with `@<server id>` when it goes to a paired server. */
+const commandsRun = (calls: Call[]) =>
+  calls.map(({ tool, args }) => {
+    const server = serverOf(args)
+    return [tool, ...args.slice(0, 2)].join(' ') + (server === null ? '' : ` @${server}`)
+  })
+
+test("with a paired server's worktree selected, tasks.load lists its project's tasks, with that server and its task worktrees", async () => {
+  const { worker, calls } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  // The server's own window shows its api project: that is no selection of this machine's.
+  assert.deepEqual(list.project, { id: 'github:acme/web', name: 'web', repo: 'acme/web', server: STUDIO })
+  assert.deepEqual(list.tasks.map((task) => task.key), ['#42'])
+  assert.deepEqual(list.worktrees, { '#42': { worktreeId: 's1::/srv/web-42', name: 'studio-42', agent: 'codex', setup: 'setup-studio' } })
+  assert.equal(list.warning, null)
+  // gh runs on this machine, with its login.
+  assert.deepEqual(commandsRun(calls).filter((command) => command.startsWith('gh')), ['gh issue list'])
+  assert.deepEqual(worker.logs, [])
+})
+
+test('with a local worktree selected, no server is asked nor looked for, and the commands are the ones of a machine with none', async () => {
+  const { worker, calls } = await start(
+    { ...ORCA_OK, 'orca environment list': environments(STUDIO), 'gh issue list': GH_ISSUES },
+    { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' }
+  )
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  assert.deepEqual(list.project, { id: 'github:acme/web', name: 'web', repo: 'acme/web' })
+  assert.deepEqual(commandsRun(calls.splice(0)), ['orca project list', 'orca worktree list', 'orca worktree ps', 'gh issue list'])
+  assert.deepEqual(await worker.request('project.active', {}), { projectId: 'github:acme/web', setup: 'worktree:r1::/src/web' })
+  assert.deepEqual(commandsRun(calls), ['orca worktree list', 'orca worktree ps'])
+})
+
+test('project.active follows the selection between this machine and a server, and between the two copies of one repository', async () => {
+  let focused = 's1::/srv/web'
+  const { worker, answer } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => focused })
+  const onStudio = { projectId: 'github:acme/web', setup: 'setup-studio', server: STUDIO.id }
+  assert.deepEqual(await worker.request('project.active', {}), onStudio)
+  focused = 's2::/srv/api'
+  assert.deepEqual(await worker.request('project.active', {}), { projectId: 'github:acme/api', setup: 'setup-api', server: STUDIO.id })
+  // This machine's copy of web: the same project id, with no server.
+  answer(ORCA_OK)
+  assert.deepEqual(await worker.request('project.active', {}), { projectId: 'github:acme/web', setup: 'worktree:r1::/src/web' })
+  answer(pairedWith(STUDIO))
+  focused = 's1::/srv/web'
+  assert.deepEqual(await worker.request('project.active', {}), onStudio)
+})
+
+test('of several paired servers, all are asked the first time a worktree is selected, and only the one that has it from then on', async () => {
+  const empty = { 'orca worktree list': wrap({ worktrees: [] }) }
+  const { worker, calls } = await start(pairedWith(ATTIC, STUDIO), { servers: { [ATTIC.id]: empty, [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  const here = ['orca worktree list', 'orca worktree ps']
+  assert.equal((await worker.request('project.active', {}) as { server?: string }).server, STUDIO.id)
+  assert.deepEqual(commandsRun(calls.splice(0)), [...here, 'orca environment list', `orca worktree list @${ATTIC.id}`, `orca worktree list @${STUDIO.id}`])
+  assert.equal((await worker.request('project.active', {}) as { server?: string }).server, STUDIO.id)
+  assert.deepEqual(commandsRun(calls), [...here, `orca worktree list @${STUDIO.id}`])
+})
+
+test('a server that never answers holds nothing up when another has the selected worktree', async () => {
+  const never = { 'orca worktree list': () => new Promise<string>(() => {}) }
+  const { worker } = await start(pairedWith(ATTIC, STUDIO), { servers: { [ATTIC.id]: never, [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  assert.deepEqual(list.project.server, STUDIO)
+})
+
+test('there is no project with no paired server, with an Orca that has no command to list them, or with a focused workspace no server has', async () => {
+  const unknownCommand = new CliError('orca failed: Unknown command: environment list', false, 'invalid_argument')
+  const cases: [string, Record<string, Answer>, string | null][] = [
+    ['no paired server', pairedWith(), 's1::/srv/web'],
+    ['no command', { ...pairedWith(), 'orca environment list': unknownCommand }, 's1::/srv/web'],
+    ['on no server', pairedWith(STUDIO), 's9::/srv/gone'],
+    ['nothing focused', pairedWith(STUDIO), null]
+  ]
+  for (const [name, answers, focused] of cases) {
+    const { worker } = await start(answers, { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => focused })
+    assert.deepEqual(await worker.request('tasks.load', {}), { kind: 'no-project' }, name)
+    assert.deepEqual(await worker.request('project.active', {}), { projectId: null, setup: null }, name)
+  }
+})
+
+test('a server paired again under another id is found again', async () => {
+  const { worker, answer } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  assert.equal((await worker.request('tasks.load', {})).kind, 'ready')
+  const again = { id: 'env-studio-2', name: 'studio' }
+  const unknown = new CliError('orca failed: Unknown Orca server in --environment env-studio: none has that name or id.', false, 'invalid_argument')
+  answer(pairedWith(again), { [STUDIO.id]: { 'orca worktree list': unknown }, [again.id]: STUDIO_ORCA })
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  assert.deepEqual(list.project.server, again)
+})
+
+test("when the selected worktree's server can't be asked, no project of another machine is shown in its place", async () => {
+  const off = new CliError('orca failed: Could not connect to the remote Orca runtime.', false, 'remote_runtime_unavailable')
+  let focused: string | null = null
+  const { worker, answer } = await start({ ...ORCA_OK, 'gh issue list': GH_ISSUES }, { focused: () => focused })
+  assert.equal((await worker.request('tasks.load', {})).kind, 'ready')
+  focused = 's1::/srv/web'
+  answer(pairedWith(STUDIO), { [STUDIO.id]: { 'orca worktree list': off } })
+  assert.deepEqual(await worker.request('tasks.load', {}), { kind: 'error', project: null, message: off.message })
+  assert.deepEqual(await worker.request('project.active', {}), { kind: 'error', message: off.message })
+
+  // Its own last known project does stand in, as this machine's does when its Orca doesn't answer.
+  answer(pairedWith(STUDIO), { [STUDIO.id]: STUDIO_ORCA })
+  assert.equal((await worker.request('tasks.load', {})).kind, 'ready')
+  answer(pairedWith(STUDIO), { [STUDIO.id]: { 'orca worktree list': off } })
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  assert.deepEqual(list.project.server, STUDIO)
+  assert.equal(list.worktrees, null)
+  assert.deepEqual(worker.logs, [])
+})
+
+test("agents.load and models.load read a server's project host setups on the server", async () => {
+  const servers = { [STUDIO.id]: { ...STUDIO_ORCA, 'orca agent models': CLAUDE_MODELS } }
+  const { worker, calls } = await start(pairedWith(STUDIO), { servers, focused: () => 's1::/srv/web' })
+  const agents = await worker.request('agents.load', { server: STUDIO.id })
+  assert.ok(agents.kind === 'ready')
+  assert.equal(agents.selected, 'setup-studio')
+  assert.deepEqual(Object.keys(agents.setups), ['setup-studio'])
+  assert.deepEqual(agentChecks(calls), [['agent', 'installed', '--worktree', 'id:s1::/srv/web', '--json', '--environment', STUDIO.id]])
+  calls.length = 0
+  assert.equal((await worker.request('models.load', { agent: 'claude', setup: 'setup-studio', server: STUDIO.id })).kind, 'ready')
+  assert.deepEqual(commandsRun(calls), [`orca worktree list @${STUDIO.id}`, `orca agent models @${STUDIO.id}`])
+})
+
+test('agents.load answers no agents when the selection is on another machine than the one asked for', async () => {
+  const message = "The worktree selected in Orca is on another machine now, so Kickoff can't read the agents Orca can start there."
+  const { worker, answer } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  assert.deepEqual(await worker.request('agents.load', {}), { kind: 'error', message })
+  answer(ORCA_OK)
+  assert.deepEqual(await worker.request('agents.load', { server: STUDIO.id }), { kind: 'error', message })
+})
+
+test("worktrees.load answers the task worktrees of the machine asked for, whatever is selected", async () => {
+  const { worker, calls, answer } = await start({ ...pairedWith(STUDIO), 'orca worktree list': worktreesWith(started42) }, { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  const names = async (project: { projectId: string; server?: string }) => {
+    const answered = await worker.request('worktrees.load', project)
+    return answered.kind === 'ready' ? Object.values(answered.worktrees).map((worktree) => worktree.name) : answered
+  }
+  assert.deepEqual(await names({ projectId: 'github:acme/web', server: STUDIO.id }), ['studio-42'])
+  assert.ok(calls.every((call) => serverOf(call.args) === STUDIO.id))
+  assert.deepEqual(await names({ projectId: 'github:acme/web' }), ['issue-42-add-dark-mode'])
+  answer({ ...ORCA_OK, 'orca worktree list': worktreesWith(started42) })
+  assert.deepEqual(await names({ projectId: 'github:acme/web', server: STUDIO.id }), ['studio-42'])
+})
+
+test("a server's project reads Jira and Linear through the server's Orca, and Jira through this machine's twg", async () => {
+  const lists = async (settings: Record<string, JsonValue>, server: Record<string, Answer>, here: Record<string, Answer> = {}) => {
+    const { worker, calls } = await start({ ...pairedWith(STUDIO), ...here }, { storage: settings, servers: { [STUDIO.id]: { ...STUDIO_ORCA, ...server } }, focused: () => 's1::/srv/web' })
+    const list = await worker.request('tasks.load', {})
+    assert.ok(list.kind === 'ready')
+    return { keys: list.tasks.map((task) => task.key), trackerCommands: commandsRun(calls).filter((command) => /jira|linear/.test(command)) }
+  }
+  const linear = { settings: { version: 1, projects: { 'github:acme/web': { provider: 'linear-orca', providers: { 'linear-orca': { workspaceId: '' } } } } } }
+  const twg = { settings: { version: 1, projects: { 'github:acme/web': { provider: 'jira-twg', providers: { 'jira-twg': { site: '', profile: '' } } } } } }
+  const issue = { data: { issues: [{ key: 'WEB-1', summary: 'Task WEB-1', assignee: null, url: 'https://example.atlassian.net/browse/WEB-1' }] } }
+
+  assert.deepEqual(await lists(jiraSettings(), { 'orca jira search': JIRA_SEARCH }), { keys: ['WEB-12', 'WEB-13'], trackerCommands: [`orca jira search @${STUDIO.id}`] })
+  assert.deepEqual((await lists(linear, { 'orca linear list-issues': wrap({ issues: [], truncated: false, meta: { hasMore: false } }) })).trackerCommands, [`orca linear list-issues @${STUDIO.id}`])
+  assert.deepEqual(await lists(twg, {}, { 'twg jira workitem': JSON.stringify(issue) }), { keys: ['WEB-1'], trackerCommands: ['twg jira workitem'] })
+})
+
+test("a Start or a Run here of a server's project launches nothing, on either machine, and says so", async () => {
+  const { worker, calls } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  const refused = { ok: false, message: "Kickoff can't start or run tasks on a paired server yet." }
+  assert.deepEqual(await worker.request('task.start', { ...startWeb42, server: STUDIO.id }), refused)
+  assert.deepEqual(await worker.request('task.runHere', { ...startWeb42, server: STUDIO.id, taskWorktreeId: null }), refused)
+  assert.deepEqual(calls, [])
+})
+
+test("a Start of this machine's project runs on this machine, and marks nothing on the server's copy, when the selection has moved to it", async () => {
+  const { create, answer: slow } = slowCreate()
+  const { worker, calls } = await start({ ...pairedWith(STUDIO), 'orca worktree create': slow }, { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  const issue7 = { ...issue42, key: '#7' }
+  assert.deepEqual(await worker.request('task.start', { ...startWeb42, task: issue7 }), { ok: true, underWay: true })
+  assert.ok(calls.every((call) => serverOf(call.args) === null))
+  assert.equal(creates(calls).length, 1)
+
+  assert.deepEqual(await worker.request('starts.load', { projectId: 'github:acme/web' }), { starting: ['#7'] })
+  assert.deepEqual(await worker.request('starts.load', { projectId: 'github:acme/web', server: STUDIO.id }), { starting: [] })
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  assert.deepEqual([list.project.server, list.starting], [STUDIO, []])
+  create.finish(CREATED)
+  await until(() => worker.posts.length > 0)
+  assert.deepEqual(worker.posts.map((post) => post.payload), [{ projectId: 'github:acme/web', taskKey: '#7', ok: true }])
+})
+
+test("a server's project is listed though this machine's project list fails, never this machine's last known one", async () => {
+  const { worker, answer } = await start({ ...ORCA_OK, 'gh issue list': GH_ISSUES }, { focused: () => 's1::/srv/web' })
+  assert.equal((await worker.request('tasks.load', {})).kind, 'ready')
+  answer({ ...pairedWith(STUDIO), 'orca project list': new CliError("orca didn't answer in time.", true) }, { [STUDIO.id]: STUDIO_ORCA })
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  assert.deepEqual([list.project.server, list.warning], [STUDIO, null])
+})
+
+test('a server renamed in Orca shows its new name on the next load', async () => {
+  const { worker, answer } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  assert.equal((await worker.request('tasks.load', {})).kind, 'ready')
+  answer(pairedWith({ id: STUDIO.id, name: 'studio' }))
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  assert.deepEqual(list.project.server, { id: STUDIO.id, name: 'studio' })
+})
+
+test('the same server paired twice, so two have the selected worktree, gives the same one on every check', async () => {
+  let answerAttic = (_stdout: string) => {}
+  let asked = 0
+  // Only the first check waits for the test, so a check that asks it again fails instead of hanging.
+  const slow = {
+    ...STUDIO_ORCA,
+    'orca worktree list': () => (asked++ === 0 ? new Promise<string>((resolve) => (answerAttic = resolve)) : STUDIO_ORCA['orca worktree list'])
+  }
+  const { worker } = await start(pairedWith(ATTIC, STUDIO), { servers: { [ATTIC.id]: slow, [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  const active = { projectId: 'github:acme/web', setup: 'setup-studio', server: STUDIO.id }
+  assert.deepEqual(await worker.request('project.active', {}), active)
+  answerAttic(STUDIO_ORCA['orca worktree list'])
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.deepEqual(await worker.request('project.active', {}), active)
 })

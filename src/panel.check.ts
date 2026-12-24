@@ -7,6 +7,7 @@ import {
   DEFAULT_JQL,
   INITIAL_FILTER_ID,
   INITIAL_FILTER_NAME,
+  onMachine,
   ownFilters,
   type SetupAgentsResult,
   type Filter,
@@ -97,7 +98,7 @@ function answers(tasks: TaskList): MockRequests {
   return {
     'tasks.load': tasks,
     'worktrees.load': worktrees,
-    'project.active': { projectId: 'project' in tasks && tasks.project ? tasks.project.id : null, setup: 'project' in tasks && tasks.project ? SETUP : null },
+    'project.active': 'project' in tasks && tasks.project ? { ...onMachine(tasks.project), setup: SETUP } : { projectId: null, setup: null },
     'starts.load': { starting },
     'jira.sites': { kind: 'ready', sites: [{ id: 'site-1', name: 'example.atlassian.net' }] },
     'linear.choices': linearChoices,
@@ -408,6 +409,15 @@ export default defineCheck({
     },
     requests: answers(
       ready(web, 'github', githubTasks.slice(0, 3), {
+        worktrees: { '#42': { worktreeId: 'wt-42', name: 'issue-42-add-dark-mode-to-settings', agent: 'claude', setup: SETUP } }
+      })
+    )
+  },
+  // The project of a paired server whose name is its address: the pill beside the project's name,
+  // #42 started there, with its worktree's name as text, and every Start and Run here off.
+  'paired-server': {
+    requests: answers(
+      ready({ ...web, server: { id: 'env-studio', name: 'studio.example.com:6768' } }, 'github', githubTasks.slice(0, 3), {
         worktrees: { '#42': { worktreeId: 'wt-42', name: 'issue-42-add-dark-mode-to-settings', agent: 'claude', setup: SETUP } }
       })
     )

@@ -4,11 +4,13 @@ import { agentFlags, type AgentLaunchFlags } from './agent-choice'
 import { CliError, cleanMessage, jsonErrorCode, jsonErrorMessage, unreadableOutput } from './cli'
 import { isRecord, nonEmpty, parseJson } from './json'
 import { githubIssueNumber, taskKeyFromWorktreeName } from './naming'
-import type { ProjectRef, Task, TaskWorktree, TrackerId } from './protocol'
+import type { PairedServer, ProjectRef, Task, TaskWorktree, TrackerId } from './protocol'
 
 export const PROJECT_LIST_ARGS = ['project', 'list', '--json']
 export const WORKTREE_LIST_ARGS = ['worktree', 'list', '--json']
 export const WORKTREE_PS_ARGS = ['worktree', 'ps', '--json']
+/** Reads the servers saved on this machine, without contacting them. */
+export const ENVIRONMENT_LIST_ARGS = ['environment', 'list', '--json']
 
 /** `worktree create` can take long: Orca creates the worktree, runs setup and starts the agent.
  *  It often takes 30 s and can take over a minute. No request waits for it, so this is not
@@ -37,12 +39,21 @@ export type OrcaWorktree = {
  *  '' when it has none. */
 export type OrcaWorktreeStatus = { worktreeId: string; isActive: boolean; branch: string; agent: string | null }
 
-/** Projects from `orca project list --json`. Projects without an id are dropped. */
-export function parseProjects(stdout: string): ProjectRef[] {
+/** The paired servers from `orca environment list --json`. One without an id is dropped. */
+export function parsePairedServers(stdout: string): PairedServer[] {
+  return listOf(orcaResult(stdout), 'environments').flatMap((server) => {
+    if (!isRecord(server) || !nonEmpty(server.id)) return []
+    return [{ id: server.id, name: nonEmpty(server.name) ? server.name : server.id }]
+  })
+}
+
+/** Projects from `orca project list --json`, on `server`, the paired server that answered, or on
+ *  this machine. Projects without an id are dropped. */
+export function parseProjects(stdout: string, server: PairedServer | null = null): ProjectRef[] {
   return listOf(orcaResult(stdout), 'projects').flatMap((project) => {
     if (!isRecord(project) || !nonEmpty(project.id)) return []
     const name = nonEmpty(project.displayName) ? project.displayName : project.id
-    return [{ id: project.id, name, repo: githubRepo(project.providerIdentity) }]
+    return [{ id: project.id, name, repo: githubRepo(project.providerIdentity), ...(server ? { server } : {}) }]
   })
 }
 
@@ -104,7 +115,8 @@ function runningAgent(agents: unknown): string | null {
 }
 
 /** The id of the active worktree, the `worktree ps` row with `isActive: true`, or null when no
- *  worktree is active. */
+ *  worktree is active. Only this machine's rows say what is selected here: a paired server's active
+ *  row is the selection of the server's own window. */
 export function findActiveWorktreeId(statuses: OrcaWorktreeStatus[]): string | null {
   return statuses.find((row) => row.isActive)?.worktreeId ?? null
 }

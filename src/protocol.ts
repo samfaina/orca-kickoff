@@ -33,13 +33,43 @@ export type Task = {
   issueType?: string
 }
 
+/** A paired server: the id `--environment` takes, and the name Orca gives it, which can be its
+ *  address, so it is shown in the panel and never logged. */
+export type PairedServer = { id: string; name: string }
+
 export type ProjectRef = {
-  /** Orca project id. */
+  /** Orca project id. Two copies of one repository, on two machines, can share it. */
   id: string
   name: string
   /** "owner/name", or "host/owner/name" on GitHub Enterprise; null without providerIdentity. */
   repo: string | null
+  /** The paired server the project is on; absent on this machine. */
+  server?: PairedServer
 }
+
+/** What tells a project apart from its copy on another machine: its id and the id of the paired
+ *  server it is on, absent on this machine. A request about the project listed carries it, so an
+ *  answer or a launch never goes to another machine when the selection changes meanwhile. `tasks.load`
+ *  asks for the project selected now, so its answer names it instead. */
+export type ProjectOnMachine = { projectId: string; server?: string }
+
+export function onMachine({ id, server }: ProjectRef): ProjectOnMachine {
+  return server ? { projectId: id, server: server.id } : { projectId: id }
+}
+
+/** The key of a project on its machine: two projects share it only when they are the same one on
+ *  the same machine. */
+export function machineKey({ projectId, server }: ProjectOnMachine): string {
+  return `${projectId}\n${server ?? ''}`
+}
+
+/** The key of a task of a project on its machine. */
+export function taskOnMachine(project: ProjectOnMachine, taskKey: string): string {
+  return `${machineKey(project)}\n${taskKey}`
+}
+
+/** Why Start and Run here are off for a project on a paired server. */
+export const NO_LAUNCH_ON_SERVER = "Kickoff can't start or run tasks on a paired server yet."
 
 /** Each provider's configuration, kept separately so switching provider and back loses nothing:
  *  how it reads the tracker. What it lists is a filter, which belongs to the tracker. */
@@ -594,8 +624,9 @@ export type WorktreesResult =
 export type StartsResult = { starting: string[] }
 
 /** The selected worktree's project id and project host setup key (`setupOf` in `src/orca.ts`),
- *  both null when no worktree is selected. */
-export type ActiveProjectResult = { projectId: string | null; setup: string | null } | { kind: 'error'; message: string }
+ *  both null when no worktree is selected, and the id of the paired server it is on, absent on this
+ *  machine. */
+export type ActiveProjectResult = { projectId: string | null; setup: string | null; server?: string } | { kind: 'error'; message: string }
 
 export type JiraSitesResult =
   | { kind: 'ready'; sites: { id: string; name: string }[] }
@@ -673,7 +704,7 @@ export type ActionResult = { ok: true } | { ok: false; message: string }
 /** What a Start or a Run here of a task is asked with: the template chosen for it, and `agent`, the
  *  agent choice made on its card. Without `agent`, the worker launches the template's agent choice,
  *  and without that, Orca's default agent. */
-export type LaunchRequest = { projectId: string; task: Task; templateId: string; agent?: AgentChoice }
+export type LaunchRequest = ProjectOnMachine & { task: Task; templateId: string; agent?: AgentChoice }
 
 /** What a Run here of a task is asked with: a Start's request and `taskWorktreeId`, the id of the
  *  task worktree its card showed, or null when the card showed the task as not started. The card
@@ -686,7 +717,7 @@ export type StartResult = { ok: true; underWay: boolean } | { ok: false; message
 
 /** Posted when the `worktree create` of a Start under way ends. A timeout is a failure. The create
  *  always passed an agent, which Orca reports running only a few seconds after it ends. */
-export type StartEnded = { projectId: string; taskKey: string } & ActionResult
+export type StartEnded = ProjectOnMachine & { taskKey: string } & ActionResult
 
 declare module 'orca' {
   interface PluginRequests {
@@ -694,7 +725,7 @@ declare module 'orca' {
      *  showed last. `query`: a tracker search with the user's words; `cursor`: the next page of the
      *  filter's list, or of the tracker search with the same `query`. */
     'tasks.load': { input: { filterId?: string; cursor?: string; query?: string }; output: TaskList }
-    'worktrees.load': { input: { projectId: string }; output: WorktreesResult }
+    'worktrees.load': { input: ProjectOnMachine; output: WorktreesResult }
     'project.active': { input: {}; output: ActiveProjectResult }
     'jira.sites': { input: {}; output: JiraSitesResult }
     /** What the Linear query form offers, for the workspace `workspaceId` ('' for the one Orca
@@ -703,17 +734,19 @@ declare module 'orca' {
     'linear.choices': { input: { workspaceId: string; team?: string }; output: LinearChoicesResult }
     /** The agents Orca can start in each project host setup the active project's cards launch in,
      *  for the cards, and in the selected worktree's, for the Prompt templates view's Agent: read again on each
-     *  request, once per setup. An error with no worktree selected. */
-    'agents.load': { input: {}; output: SetupAgentsResult }
-    /** The models of the agent `agent` in the project host setup `setup` (a key of `agents.load`),
-     *  read on a worktree of that setup each time they are asked for. */
-    'models.load': { input: { agent: string; setup: string }; output: ModelsResult }
+     *  request, once per setup. An error with no worktree selected, or with one that isn't on the
+     *  machine asked for: the paired server `server`, or this machine without one. */
+    'agents.load': { input: { server?: string }; output: SetupAgentsResult }
+    /** The models of the agent `agent` in the project host setup `setup` (a key of `agents.load`) of
+     *  the paired server `server`, or of this machine without one, read on a worktree of that setup
+     *  each time they are asked for. */
+    'models.load': { input: { agent: string; setup: string; server?: string }; output: ModelsResult }
     'task.start': { input: LaunchRequest; output: StartResult }
     /** A Run here: a new agent in the task's task worktree, or, for a task that has not been
      *  started, in the worktree selected in Orca, with the template's prompt for the task, and no
      *  worktree created. It answers once Orca reports the launch. */
     'task.runHere': { input: RunHereRequest; output: ActionResult }
-    'starts.load': { input: { projectId: string }; output: StartsResult }
+    'starts.load': { input: ProjectOnMachine; output: StartsResult }
     'worktree.open': { input: { worktreeId: string }; output: ActionResult }
     /** Kickoff's version, for the line under Project settings, and whether it is a development
      *  plugin. null when its manifest can't be read or has no version: the worker logs why. */

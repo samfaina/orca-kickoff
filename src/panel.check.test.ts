@@ -156,6 +156,16 @@ test("run-here-started shows #42's card started, with its worktree and agent, th
   assert.ok(shown.find({ role: 'button', label: 'Start #41' }))
 })
 
+test("paired-server shows the server's name beside the project's, #42's worktree as text, and every Start and Run here off", async () => {
+  const shown = await render('paired-server')
+  assert.ok(shown.find({ type: 'Heading', text: 'web' }))
+  assert.ok(shown.find({ type: 'Badge', text: 'studio.example.com:6768' }))
+  assert.equal(shown.find({ type: 'Link', text: 'issue-42-add-dark-mode-to-settings' }), null)
+  assert.ok(shown.find({ type: 'Text', text: 'issue-42-add-dark-mode-to-settings' }))
+  for (const label of ['Run #42 here', 'Run #41 here', 'Start #41']) assert.equal(shown.find({ role: 'button', label })?.disabled, true)
+  assert.equal(shown.find({ type: 'Collapsible', testId: 'summary:#41' })?.label, 'Orca default (Claude)')
+})
+
 test("card-choice closes each card's summary of its template's Claude · Opus 5.5 · High, which opens onto the choice and its arguments; a card's own choice keeps Run here, and another template shows its own", async () => {
   const shown = await render('card-choice')
   const summaries = () => shown.findAll({ type: 'Collapsible' }).map((summary) => [summary.key, summary.label, summary.props.open])
