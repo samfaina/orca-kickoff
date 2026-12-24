@@ -1,6 +1,6 @@
 import { afterEach, assert, hostError, mockHost, mount as mountUntracked, test, type MockHost, type MockRequests, type TestPanel, type TestQuery, type TreeSnapshot } from 'orca/testing'
 import type { JsonValue } from 'orca'
-import type { AgentChoice, AgentsResult, ModelsResult, SetupAgentsResult, Task, TaskList, TaskWorktree } from './protocol'
+import type { AgentChoice, AgentsResult, ModelsResult, ProjectRef, SetupAgentsResult, Task, TaskList, TaskWorktree } from './protocol'
 import * as panel from './panel'
 import { SAVE_DELAY_MS } from './settings-save'
 import { MAX_DESCRIPTION } from './template'
@@ -7668,4 +7668,264 @@ test('a page that arrives after a reload is dropped', async () => {
   await view.settled()
   assert.ok(view.find({ type: 'Link', text: 'WEB-20' }))
   assert.equal(view.find({ type: 'Link', text: 'WEB-99' }), null)
+})
+
+const STUDIO = { id: 'env-studio', name: 'studio.example.com:6768' }
+
+/** The web project's copy on the paired server studio: the same Orca project id as `web`. */
+const webOnStudio = { ...web, server: STUDIO }
+
+/** #42 started on the server, in the setup `setup-studio`. */
+const studio42 = { '#42': { worktreeId: 's1::/srv/web-42', name: 'studio-42', agent: 'codex', setup: 'setup-studio' } }
+
+/** The agents Orca can start on the server, in `setup-studio`. */
+const studioAgents: SetupAgentsResult = { kind: 'ready', selected: 'setup-studio', setups: { 'setup-studio': agentList('codex', ['claude', 'codex']) } }
+
+/** The title row of the view shown: the first row of its frame. */
+function titleRow(view: TestPanel): TreeSnapshot {
+  const frame = view.tree()
+  assert.ok(frame && typeof frame !== 'string')
+  const [row] = elementsIn(frame)
+  assert.ok(row)
+  return row
+}
+
+/** The words of the title row, one per piece of text, in order. */
+function titleParts(view: TestPanel): string[] {
+  const isText = (node: TreeSnapshot) => ['Text', 'Heading', 'Badge'].includes(node.type)
+  return nodesIn(titleRow(view), (node) => isText(node) && nodesIn(node, isText).length === 1).map(wordsOf)
+}
+
+test("the server's name shows in a pill beside the project's name, in the list and in every settings view; a project on this machine has none", async () => {
+  const views = async (project: ProjectRef) => {
+    const { view } = await showWith({ 'tasks.load': ready([task('#42')], { project }) }, twoTemplates)
+    const titles = [titleParts(view)]
+    for (const [open, close] of [
+      [gear, done],
+      [promptTemplates, { type: 'Button', text: 'Cancel' }],
+      [{ type: 'IconButton', label: 'Edit filter' }, { type: 'Button', text: 'Cancel' }]
+    ]) {
+      await view.press(open)
+      titles.push(titleParts(view))
+      await view.press(close)
+    }
+    assert.deepEqual(view.warnings, [])
+    await view.unmount()
+    return titles
+  }
+  assert.deepEqual(await views(webOnStudio), [
+    ['Kickoff ·', 'web', STUDIO.name],
+    ['web ·', STUDIO.name, 'Project settings'],
+    ['web ·', STUDIO.name, 'Prompt templates'],
+    ['web ·', STUDIO.name, 'Edit filter']
+  ])
+  assert.deepEqual(await views(web), [
+    ['Kickoff ·', 'web'],
+    ['web ·', 'Project settings'],
+    ['web ·', 'Prompt templates'],
+    ['web ·', 'Edit filter']
+  ])
+})
+
+test("the pill is a card's status Badge, and the title gives way to the buttons, which keep their size", async () => {
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')], { project: { ...webOnStudio, name: 'a-project-with-a-very-long-name' } }) })
+  const [title, buttons, ...rest] = elementsIn(titleRow(view))
+  assert.deepEqual(rest, [])
+  assertProps(title, { direction: 'row', grow: true, minWidth: 0, wrap: true })
+  assertProps(buttons, { shrink: false })
+  assert.deepEqual(nodesIn(buttons, (node) => node.type === 'IconButton').map((node) => node.props?.label), ['Reload tasks', 'Prompt templates', 'Project settings'])
+  // Text cuts what doesn't fit; a Badge alone would push the buttons out of the panel.
+  const [cut] = nodesIn(title, (node) => node.type === 'Text' && node.props?.truncate === true)
+  const [pill] = nodesIn(cut, (node) => node.type === 'Badge')
+  assertProps(pill, { tone: 'accent' })
+  assert.equal(wordsOf(pill), STUDIO.name)
+})
+
+test("a started task's card on a server shows its worktree's name as text, with a tooltip that says to select it in Orca's sidebar", async () => {
+  const { view } = await showWith({ 'tasks.load': ready([task('#42')], { project: webOnStudio, worktrees: studio42 }), 'agents.load': studioAgents })
+  const card = cardOf(view, '#42')
+  assert.deepEqual(nodesIn(card, (node) => node.type === 'Link').map(wordsOf), ['#42'])
+  assert.ok(view.find({ type: 'Text', text: 'studio-42' }))
+  assert.equal(view.find({ type: 'IconButton', label: 'Where studio-42 is' })?.props.tooltip, "Select studio-42 in Orca's sidebar to go to it")
+  assert.ok(view.find({ type: 'Text', text: 'Agent: codex' }))
+  await view.unmount()
+
+  const local = await showWith({ 'tasks.load': ready([task('#42')], { worktrees: studio42 }) })
+  assert.ok(local.view.find({ type: 'Link', text: 'studio-42' }))
+  assert.equal(local.view.find({ type: 'IconButton', label: 'Where studio-42 is' }), null)
+})
+
+test("Start and Run here are off for a server's project, and their tooltip and a line above the list say so", async () => {
+  const reason = "Kickoff can't start or run tasks on a paired server yet."
+  const { view } = await showWith({ 'tasks.load': ready([task('#42'), task('#7')], { project: webOnStudio, worktrees: studio42 }), 'agents.load': studioAgents })
+  for (const label of ['Run #42 here', 'Run #7 here', 'Start #7']) assertProps(view.find({ type: 'IconButton', label })!, { disabled: true, tooltip: reason })
+  assert.ok(view.find({ type: 'Text', text: reason }))
+  // The agents are the server's, in the setup its next launch would use.
+  assert.equal(view.find({ type: 'Collapsible', testId: 'summary:#7' })?.label, 'Orca default (Codex)')
+  await view.unmount()
+
+  const local = await showWith({ 'tasks.load': ready([task('#7')]) })
+  assertProps(local.view.find({ type: 'IconButton', label: 'Start #7' })!, { disabled: false, tooltip: 'Start in a new worktree' })
+  assert.equal(local.view.find({ type: 'Text', text: reason }), null)
+})
+
+test('the panel reloads when only the server changes, once each time, as another active project', async () => {
+  await withIntervals(async ({ tick }) => {
+    let project: ProjectRef = web
+    let loads = 0
+    const { view } = await showWith({
+      'tasks.load': () => (loads++, ready([task(project.server ? '#9' : '#1')], { project })),
+      'project.active': () => ({ projectId: project.id, setup: null, ...(project.server ? { server: project.server.id } : {}) })
+    })
+    await tick(view)
+    assert.equal(loads, 1)
+    await view.type(searchField, '#1')
+
+    project = webOnStudio
+    await tick(view)
+    assert.equal(loads, 2)
+    assert.equal(view.valueOf(searchField), '')
+    assert.deepEqual(keysShown(view, ['#1', '#9']), ['#9'])
+    await tick(view)
+    assert.equal(loads, 2)
+
+    await view.press(gear)
+    project = web
+    await tick(view)
+    assert.equal(loads, 3)
+    assert.equal(view.find(settingsTitle), null)
+    assert.deepEqual(keysShown(view, ['#1', '#9']), ['#1'])
+  })
+})
+
+test('changing to the copy of a project on another machine closes the filter editor, whose draft was of the other', async () => {
+  let project: ProjectRef = web
+  const { view } = await showWith({ 'tasks.load': () => ready([task('#42')], { project }) })
+  await view.press({ type: 'IconButton', label: 'Edit filter' })
+  assert.ok(view.find({ type: 'Heading', text: 'Edit filter' }))
+  project = webOnStudio
+  await view.emit('workspace.changed', { context: { branch: 'main', displayName: 'web', terminals: [] } })
+  assert.equal(view.find({ type: 'Heading', text: 'Edit filter' }), null)
+  assert.ok(view.find({ type: 'Badge', text: STUDIO.name }))
+})
+
+test("the requests about a server's project carry the server, and those about a project here none", async () => {
+  const asked: [string, unknown][] = []
+  const record = <T,>(name: string, answer: T) => (input: unknown) => (asked.push([name, input]), answer)
+  const requestsOf = async (project: ProjectRef) => {
+    await withIntervals(async ({ tick }) => {
+      const onServer = project.server ? { server: project.server.id } : {}
+      const { view } = await showWith(
+        {
+          'tasks.load': ready([task('#42')], { project, worktrees: studio42, starting: ['#8'] }),
+          'project.active': { projectId: project.id, setup: 'setup-studio', ...onServer },
+          'agents.load': record('agents.load', studioAgents),
+          'models.load': record('models.load', { kind: 'none' as const }),
+          'starts.load': record('starts.load', { starting: ['#8'] }),
+          'worktrees.load': record('worktrees.load', { kind: 'ready' as const, worktrees: studio42 })
+        },
+        initialWithChoice({ agent: 'claude' })
+      )
+      await tick(view)
+      await withTimeouts(WORKSPACE_REFRESH_MS, async ({ fire }) => {
+        await view.emit('workspace.created', created)
+        await fire(view)
+      })
+    })
+    return asked.splice(0)
+  }
+  const studio = { server: STUDIO.id }
+  assert.deepEqual(await requestsOf(webOnStudio), [
+    ['agents.load', studio],
+    ['models.load', { agent: 'claude', setup: 'setup-studio', ...studio }],
+    ['starts.load', { projectId: web.id, ...studio }],
+    ['worktrees.load', { projectId: web.id, ...studio }]
+  ])
+  assert.deepEqual(await requestsOf(web), [
+    ['agents.load', {}],
+    ['models.load', { agent: 'claude', setup: 'setup-studio' }],
+    ['starts.load', { projectId: web.id }],
+    ['worktrees.load', { projectId: web.id }]
+  ])
+})
+
+test("while a server's agents are read, its cards don't offer the ones of the machine shown before", async () => {
+  const agents = held()
+  let project: ProjectRef = web
+  const { view } = await showWith({
+    'tasks.load': () => ready([task(project.server ? '#9' : '#1')], { project }),
+    'agents.load': async ({ server }) => {
+      if (server === undefined) return availableAgents()
+      await agents.released
+      return studioAgents
+    }
+  })
+  assert.equal(view.find({ type: 'Collapsible', testId: 'summary:#1' })?.label, 'Orca default (Claude)')
+  project = webOnStudio
+  const changed = view.emit('workspace.changed', { context: { branch: 'main', displayName: 'web', terminals: [] } })
+  await drawn(view, { type: 'Link', text: '#9' })
+  const summary = view.find({ type: 'Collapsible', testId: 'summary:#9' })
+  agents.release()
+  await changed
+  assert.equal(summary, null)
+  assert.equal(view.find({ type: 'Collapsible', testId: 'summary:#9' })?.label, 'Orca default (Codex)')
+})
+
+test("a Start under way here, its end and its error stay off the card of the same task on the server's copy", async () => {
+  let project: ProjectRef = web
+  const { view } = await showWith({
+    'tasks.load': () => ready([task('#42')], { project, starting: project.server ? [] : ['#42'] }),
+    'task.start': { ok: true, underWay: true },
+    'worktrees.load': { kind: 'ready', worktrees: {} }
+  })
+  const changeTo = async (next: ProjectRef) => {
+    project = next
+    await view.emit('workspace.changed', { context: { branch: 'main', displayName: 'web', terminals: [] } })
+  }
+  const spinner = { type: 'Spinner', label: 'Starting #42' }
+  assert.ok(view.find(spinner))
+  await changeTo(webOnStudio)
+  assert.equal(view.find(spinner), null)
+  await view.post('start.ended', { projectId: web.id, taskKey: '#42', ok: false, message: 'Orca said no.' })
+  assert.equal(view.find({ type: 'Text', text: 'Orca said no.' }), null)
+
+  await changeTo(web)
+  await view.post('start.ended', { projectId: web.id, taskKey: '#42', ok: false, message: 'Orca said no.' })
+  assert.ok(view.find({ type: 'Text', text: 'Orca said no.' }))
+  await changeTo(webOnStudio)
+  assert.equal(view.find({ type: 'Text', text: 'Orca said no.' }), null)
+})
+
+test("the end of a Start reads its project's worktrees again, with nothing else in the request", async () => {
+  const asked: unknown[] = []
+  const { view } = await showWith({
+    'tasks.load': ready([task('#42')], { starting: ['#42'] }),
+    'worktrees.load': (input) => (asked.push(input), { kind: 'ready', worktrees: {} })
+  })
+  await view.post('start.ended', { projectId: web.id, taskKey: '#42', ok: false, message: 'Orca said no.' })
+  assert.deepEqual(asked, [{ projectId: web.id }])
+})
+
+test('a page or a tracker search answered for the copy of the project on another machine loads the list again', async () => {
+  for (const act of ['more', 'search'] as const) {
+    let project: ProjectRef = web
+    const inputs: LoadInput[] = []
+    const { view } = await showWith({
+      'tasks.load': (input) => {
+        inputs.push(input)
+        const first = input.cursor === undefined && input.query === undefined
+        return ready([task(!first ? '#90' : project.server ? '#9' : '#1')], { project, nextCursor: project.server ? null : 'cursor-2' })
+      }
+    })
+    project = webOnStudio
+    if (act === 'more') await view.press({ type: 'Button', text: /· Load more$/ })
+    else {
+      await view.type(searchField, 'dark')
+      await view.submit(searchField)
+    }
+    assert.equal(inputs.length, 3, act)
+    assert.deepEqual(inputs[2], {}, act)
+    assert.deepEqual(keysShown(view, ['#1', '#9', '#90']), ['#9'], act)
+    await view.unmount()
+  }
 })

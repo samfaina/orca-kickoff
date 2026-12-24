@@ -7,6 +7,7 @@ import {
   findActiveWorktreeId,
   findTaskWorktrees,
   launchedTerminal,
+  parsePairedServers,
   parseProjects,
   parseWorktreePs,
   parseWorktrees,
@@ -71,6 +72,20 @@ const ps = (activeId: string | null) =>
       { worktreeId: 'repo-3::C:/src/notes', isActive: activeId === 'repo-3::C:/src/notes', displayName: 'notes', branch: null, repo: 'notes', status: 'idle', linkedIssue: null, agents: [{ agentType: 'claude', state: 'working', paneKey: 'p1', prompt: '', mainAgent: true }] }
     ]
   })
+
+test('the paired servers keep their id and the name Orca gives them, and there are none in an empty list', () => {
+  const environment = (id: string, name: string) => ({ id, name, runtimeId: 'rt-9', preferredEndpointId: 'ep-1', endpoints: [{ id: 'ep-1', kind: 'ws', endpoint: 'ws://192.0.2.10:6768' }] })
+  assert.deepEqual(parsePairedServers(wrap({ environments: [environment('env-1', 'studio'), environment('env-2', '192.0.2.10:6768'), { name: 'no id' }] })), [
+    { id: 'env-1', name: 'studio' },
+    { id: 'env-2', name: '192.0.2.10:6768' }
+  ])
+  assert.deepEqual(parsePairedServers(wrap({ environments: [] })), [])
+})
+
+test('the projects of a paired server name it', () => {
+  const server = { id: 'env-1', name: 'studio' }
+  assert.deepEqual(parseProjects(projectList, server)[0], { id: 'github:acme/web', name: 'web', repo: 'acme/web', server })
+})
 
 test('the active project is the project of the active worktree', () => {
   const projects = parseProjects(projectList)

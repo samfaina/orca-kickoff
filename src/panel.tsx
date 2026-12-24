@@ -74,6 +74,9 @@ import {
   jiraProjectKey,
   linearTeamKey,
   listedFilter,
+  machineKey,
+  NO_LAUNCH_ON_SERVER,
+  onMachine,
   ORCA_DEFAULT,
   orcaDefaultAgent,
   projectFilters,
@@ -82,6 +85,7 @@ import {
   providerConfig,
   readSettings,
   SETTINGS_KEY,
+  taskOnMachine,
   trackerOf,
   type BranchSettings,
   type BranchTypeRow,
@@ -100,6 +104,7 @@ import {
   type LaunchRequest,
   type ModelsResult,
   type ProjectChanges,
+  type ProjectOnMachine,
   type ProjectSettings,
   type ProjectRef,
   type ProviderConfigs,
@@ -171,9 +176,9 @@ const NO_TEAM_KEY = ':none'
 /** The listed project's settings, as the person sees them. `provider` is null while none is set.
  *  `filterSettings` holds every tracker's own filters and the one each showed last, as stored, and
  *  `globalFilters` the global ones of each tracker, as stored; the filter row shows those of the
- *  provider's tracker (`trackerFilters`). */
-type ShownSettings = {
-  projectId: string
+ *  provider's tracker (`trackerFilters`). The copies of a project on two machines share its
+ *  settings; `server` tells their cards apart. */
+type ShownSettings = ProjectOnMachine & {
   provider: ProviderId | null
   providers: ProviderConfigs
   /** '' while the project has none. */
@@ -353,6 +358,8 @@ let agentsAsked = 0
 /** How many `agents.load` haven't answered yet: the poll and a worktree refresh don't ask again
  *  meanwhile. */
 let agentsUnanswered = 0
+/** The paired server whose agents and models are shown or being read, undefined for this machine. */
+let agentsServer: string | undefined
 /** The models of each agent in each project host setup, by `modelsKey`, as last answered, or
  *  `loading` until the first answer: asked lazily, for the agents the open template's and the
  *  cards' agent choices name where they launch (`loadChoiceModels`), and kept while the panel is
@@ -363,23 +370,23 @@ const modelsAsked = new Map<string, number>()
 /** Kickoff's version, for the line under Project settings: `unasked` until Project settings first
  *  opens, `asking` until the worker answers, then its answer, null when it has none. */
 const shownAbout = atom<'unasked' | 'asking' | About | null>('about', 'unasked', { persist: 'memory' })
-/** Task keys with a Start under way: asked by this panel, or reported by the worker. */
+/** Keys of the listed project's tasks with a Start under way: asked by this panel, or reported by
+ *  the worker. */
 const starting = atom<Record<string, true>>({})
-/** Task keys whose `task.start` hasn't answered yet. */
+/** The tasks whose `task.start` hasn't answered yet, by `cardKey`. */
 const requested = new Set<string>()
-/** The end of each Start that arrived before its `task.start` answer. */
+/** The end of each Start that arrived before its `task.start` answer, by `cardKey`. */
 const endedEarly = new Map<string, StartEnded>()
 /** Rises with each report asked for and each Start under way, so a report the worker made before
  *  a Start went under way can't end it. */
 let startClock = 0
-/** When each task's `task.start` answered that it is under way, on `startClock`. */
+/** When each task's `task.start` answered that it is under way, on `startClock`, by `cardKey`. */
 const underWaySince = new Map<string, number>()
-/** Task keys whose Start passed an agent that Orca doesn't report running yet, mapped to the
- *  project of that Start. */
-const agentStarting = atom<Record<string, string>>({})
+/** The tasks whose Start passed an agent that Orca doesn't report running yet, by `cardKey`. */
+const agentStarting = atom<Record<string, true>>({})
 /** The pending read of the worktrees for each task in `agentStarting`. */
 const agentChecks = new Map<string, ReturnType<typeof setTimeout>>()
-/** Task keys whose Start ended and is reading the worktrees for that end. */
+/** The tasks whose Start ended and is reading the worktrees for that end, by `cardKey`. */
 const ending = new Set<string>()
 /** Rises with each read of the worktrees, by `tasks.load` or `worktrees.load`, so a
  *  `worktrees.load` answer older than the worktrees shown is dropped. */
@@ -388,7 +395,7 @@ let worktreesClock = 0
 let worktreesShownAt = 0
 /** The pending read of the worktrees after a workspace was created or removed. */
 let workspacesTimer: ReturnType<typeof setTimeout> | null = null
-/** The error of each task's last Start or Run here, or of opening its worktree. */
+/** The error of each task's last Start or Run here, or of opening its worktree, by `cardKey`. */
 const taskErrors = atom<Record<string, string>>({})
 
 /** The template chosen on each card, by project and task key, while the panel is open. Never
@@ -427,13 +434,18 @@ const variablesOpen = atom(false)
  *  open. */
 const filtersOpen = atom(true)
 
-/** The key of a task's card in `cardTemplates`, `cardChoices` and `openSummaries`. */
-const cardKey = (projectId: string, taskKey: string) => `${projectId}\n${taskKey}`
+/** The key of a task's card in `cardTemplates`, `cardChoices` and `openSummaries`: the copies of a
+ *  project on two machines have cards of their own. */
+const cardKey = taskOnMachine
+
+/** Whether both are the same project on the same machine. */
+const isSameProject = (a: ProjectOnMachine | null | undefined, b: ProjectOnMachine | null | undefined) =>
+  a !== null && a !== undefined && b !== null && b !== undefined && machineKey(a) === machineKey(b)
 
 /** The template a Start or a Run here of the task uses: the one chosen on its card while the
  *  project still has it, else the project's default template. */
 function chosenTemplateId(shown: ShownSettings, taskKey: string): string {
-  const chosen = read(cardTemplates)[cardKey(shown.projectId, taskKey)]
+  const chosen = read(cardTemplates)[cardKey(shown, taskKey)]
   return shown.templates.some((template) => template.id === chosen) ? chosen : shown.defaultTemplateId
 }
 
@@ -475,7 +487,7 @@ function templateAgent(shown: ShownSettings, taskKey: string): AgentChoice | und
  *  and offers it, given `available`, the agents Orca can start where it launches (`launchAgents`),
  *  else undefined: the template's agent choice then decides, as the worker reads it. */
 function choiceMadeOnCard(shown: ShownSettings, taskKey: string, available: AgentsResult | null): AgentChoice | undefined {
-  const chosen = read(cardChoices)[cardKey(shown.projectId, taskKey)]
+  const chosen = read(cardChoices)[cardKey(shown, taskKey)]
   if (chosen?.templateId !== chosenTemplateId(shown, taskKey)) return undefined
   const offered = cardAgentOptions(available, agentOf(templateAgent(shown, taskKey)))?.some((option) => option.value === chosen.choice.agent) ?? false
   return offered ? chosen.choice : undefined
@@ -497,10 +509,10 @@ function cardChoice(shown: ShownSettings, taskKey: string, available: AgentsResu
 /** Keeps `choice` as the agent choice made on the task's card, with the template the card has now,
  *  and reads its agent's models when they weren't yet. The template's own agent choice leaves the
  *  card to its template again. */
-function changeCardChoice(projectId: string, taskKey: string, choice: AgentChoice | undefined): void {
+function changeCardChoice(project: ProjectOnMachine, taskKey: string, choice: AgentChoice | undefined): void {
   const shown = read(shownSettings)
-  if (shown?.projectId !== projectId) return
-  const key = cardKey(projectId, taskKey)
+  if (!shown || !isSameProject(shown, project)) return
+  const key = cardKey(project, taskKey)
   const made = choice ?? { agent: ORCA_DEFAULT }
   const ofTemplate = templateAgent(shown, taskKey) ?? { agent: ORCA_DEFAULT }
   update(cardChoices, (chosen) =>
@@ -510,20 +522,20 @@ function changeCardChoice(projectId: string, taskKey: string, choice: AgentChoic
 }
 
 /** A card's Agent: another agent drops the model and the effort. */
-function chooseCardAgent(projectId: string, taskKey: string, choice: AgentChoice | undefined, agent: string): void {
-  if (agent !== agentOf(choice)) changeCardChoice(projectId, taskKey, withAgent(agent))
+function chooseCardAgent(project: ProjectOnMachine, taskKey: string, choice: AgentChoice | undefined, agent: string): void {
+  if (agent !== agentOf(choice)) changeCardChoice(project, taskKey, withAgent(agent))
 }
 
 /** A card's Model: "Default" drops the model and the effort, and a model that lacks the chosen
  *  effort drops the effort. */
-function chooseCardModel(projectId: string, taskKey: string, choice: AgentChoice | undefined, models: ShownModels, model: string): void {
-  if (choice && model !== (choice.model ?? DEFAULT_OPTION)) changeCardChoice(projectId, taskKey, withModel(choice, model, models))
+function chooseCardModel(project: ProjectOnMachine, taskKey: string, choice: AgentChoice | undefined, models: ShownModels, model: string): void {
+  if (choice && model !== (choice.model ?? DEFAULT_OPTION)) changeCardChoice(project, taskKey, withModel(choice, model, models))
 }
 
 /** A card's Effort: "Default" drops the effort. */
-function chooseCardEffort(projectId: string, taskKey: string, choice: AgentChoice | undefined, effort: string): void {
+function chooseCardEffort(project: ProjectOnMachine, taskKey: string, choice: AgentChoice | undefined, effort: string): void {
   if (choice?.model !== undefined && effort !== (choice.effort ?? DEFAULT_OPTION)) {
-    changeCardChoice(projectId, taskKey, withEffort({ ...choice, model: choice.model }, effort))
+    changeCardChoice(project, taskKey, withEffort({ ...choice, model: choice.model }, effort))
   }
 }
 
@@ -578,8 +590,8 @@ const settingsChoice = atom<SettingsChoice>('auto')
  *  tracker search. Kept in memory, kept when another filter is chosen, and cleared when the active
  *  project changes. */
 const fieldText = atom('')
-/** The active project `settingsChoice` and `fieldText` belong to, null without one, or undefined
- *  before the first answer that says which. */
+/** The active project `settingsChoice` and `fieldText` belong to, by `machineKey`, null without one,
+ *  or undefined before the first answer that says which. */
 let viewStateFor: string | null | undefined
 
 /** A tracker search shown in place of the loaded list, with the trimmed words it asked for. The
@@ -609,9 +621,10 @@ const moreError = atom<string | null>(null)
 /** Rises with each load, so an answer that arrives after a newer request is dropped. */
 let generation = 0
 
-/** The active project id of the last poll, or undefined when the next poll measures against the
- *  list instead: before the first poll, and after every load the poll didn't ask for. */
-let lastPolledProjectId: string | null | undefined
+/** The active project of the last poll, by `machineKey`, null for none, or undefined when the next
+ *  poll measures against the list instead: before the first poll, and after every load the poll
+ *  didn't ask for. */
+let lastPolledProject: string | null | undefined
 
 /** Rises with each change of the tracker settings, the ones that change what the list loads. */
 let trackerSettingsVersion = 0
@@ -661,16 +674,20 @@ function changeSettings(changes: SettingsChange): void {
 }
 
 /** Shows the stored settings of `project`, with the changes not saved yet, unless they are already
- *  shown: an edit of the global branch settings made in another project shows here before it is
- *  saved, so an edit here doesn't put back what it replaced. */
+ *  shown, for it or for its copy on another machine: an edit of the global branch settings made in
+ *  another project shows here before it is saved, so an edit here doesn't put back what it replaced. */
 async function showSettings(project: ProjectRef): Promise<void> {
-  if (read(shownSettings)?.projectId === project.id) return
+  const shown = read(shownSettings)
+  if (shown?.projectId === project.id) {
+    if (!isSameProject(shown, onMachine(project))) set(shownSettings, { ...shown, server: project.server?.id })
+    return
+  }
   const stored = settingsSave.withPending(readSettings(await storage.get(SETTINGS_KEY)))
   const settings = projectSettings(stored, project.id)
   const global = globalTemplates(stored)
   const provider = projectProvider(settings, project)
   set(shownSettings, {
-    projectId: project.id,
+    ...onMachine(project),
     provider,
     providers: settings.providers,
     jiraProjectKey: settings.jiraProjectKey ?? '',
@@ -1049,7 +1066,7 @@ async function moveFilter(draft: FilterDraft, toGlobal: boolean): Promise<void> 
 /** The buttons that open the Prompt templates view: it opens on the shown project's default
  *  template, reading Orca's agents again for its Agent, since one may have been turned off in Orca. */
 function enterTemplates(origin: TemplatesOrigin): void {
-  void loadAgents()
+  void loadAgents(listedProject()?.server?.id)
   openTemplates(origin)
 }
 
@@ -1251,9 +1268,10 @@ async function saveTemplate(): Promise<void> {
   if (current && isSameDraft(current, draft)) leaveTemplates(current)
 }
 
-/** Points the cards of `projectId` that chose the template `from` at `to`, its new id. */
+/** Points the cards of `projectId`, on every machine, that chose the template `from` at `to`, its
+ *  new id. */
 function followTemplate(projectId: string, from: string, to: string): void {
-  const prefix = cardKey(projectId, '')
+  const prefix = `${projectId}\n`
   update(cardTemplates, (chosen) => Object.fromEntries(Object.entries(chosen).map(([key, value]) => [key, key.startsWith(prefix) && value === from ? to : value])))
 }
 
@@ -1423,14 +1441,29 @@ function loadLinearSettingsChoices(): void {
   if (shown?.provider === 'linear-orca') void loadLinearChoices(linearWorkspace(shown))
 }
 
-/** Asks for the agents Orca can start, and keeps the last answer shown until the new one arrives.
+/** Forgets the agents and the models read, and drops any answer still on its way. */
+function forgetAgents(): void {
+  agentsAsked++
+  set(availableAgents, null)
+  for (const [key, asked] of modelsAsked) modelsAsked.set(key, asked + 1)
+  set(agentModels, {})
+}
+
+/** What a request about the machine whose agents are shown carries: its paired server, or nothing
+ *  for this machine. */
+const ofAgentsServer = () => (agentsServer === undefined ? {} : { server: agentsServer })
+
+/** Asks for the agents Orca can start on the paired server `server`, or on this machine without
+ *  one, and keeps the last answer shown until the new one arrives, unless it was another machine's.
  *  A worker that doesn't answer counts as agents that can't be read. */
-async function loadAgents(): Promise<void> {
+async function loadAgents(server: string | undefined): Promise<void> {
+  if (server !== agentsServer) forgetAgents()
+  agentsServer = server
   const mine = ++agentsAsked
   agentsUnanswered++
   let answer: SetupAgentsResult
   try {
-    answer = await plugin.request('agents.load', {})
+    answer = await plugin.request('agents.load', ofAgentsServer())
   } catch (error) {
     answer = { kind: 'error', message: `Kickoff's worker didn't answer (${errorCode(error)}).` }
   } finally {
@@ -1454,7 +1487,7 @@ async function loadModels(setup: string, agent: string): Promise<void> {
   if (!(key in read(agentModels))) update(agentModels, (models) => ({ ...models, [key]: 'loading' as const }))
   let answer: ModelsResult
   try {
-    answer = await plugin.request('models.load', { agent, setup })
+    answer = await plugin.request('models.load', { agent, setup, ...ofAgentsServer() })
   } catch (error) {
     answer = { kind: 'error', message: `Kickoff's worker didn't answer (${errorCode(error)}).` }
   }
@@ -1497,7 +1530,7 @@ function loadAgentsWhenMissing(selected: string | null, worktrees: Record<string
   const shown = read(availableAgents)
   if (agentsUnanswered > 0 || shown?.kind !== 'ready') return
   const missing = (selected !== null && selected !== shown.selected) || Object.values(worktrees ?? {}).some((worktree) => !(worktree.setup in shown.setups))
-  if (missing) void loadAgents()
+  if (missing) void loadAgents(agentsServer)
 }
 
 /** Asks for Kickoff's version the first time Project settings opens, and keeps the answer while
@@ -1531,19 +1564,21 @@ async function load(reason: 'poll' | 'other' = 'other'): Promise<void> {
   if (mine !== generation) return
   // A change of active project drops the Prompt templates view's draft and the filter editor's. An answer
   // that names no project because the worker didn't answer says nothing about it.
-  const answeredProjectId = answer.kind === 'no-project' ? null : answer.project?.id
+  const answered = answer.kind === 'no-project' ? null : answer.project ? machineKey(onMachine(answer.project)) : undefined
+  // A draft names its project but not its machine: it was opened for the project listed until now.
+  const isOfAnother = (projectId: string) => answered !== viewStateFor || (answer.kind !== 'no-project' && answer.project?.id !== projectId)
   const draft = read(templateDraft)
-  if (draft && answeredProjectId !== undefined && answeredProjectId !== draft.projectId) closeTemplate()
+  if (draft && answered !== undefined && isOfAnother(draft.projectId)) closeTemplate()
   const filterOpen = read(filterDraft) ?? read(newFilterChoice)
-  if (filterOpen && answeredProjectId !== undefined && answeredProjectId !== filterOpen.projectId) closeFilter()
+  if (filterOpen && answered !== undefined && isOfAnother(filterOpen.projectId)) closeFilter()
   // A change of active project also sends Project settings back to opening by itself and clears
   // the field. Only once a project was listed: before that, both are as they start.
-  if (answeredProjectId !== undefined) {
-    if (typeof viewStateFor === 'string' && answeredProjectId !== viewStateFor) {
+  if (answered !== undefined) {
+    if (typeof viewStateFor === 'string' && answered !== viewStateFor) {
       set(settingsChoice, 'auto')
       set(fieldText, '')
     }
-    viewStateFor = answeredProjectId
+    viewStateFor = answered
   }
   if ('project' in answer && answer.project) {
     try {
@@ -1554,14 +1589,14 @@ async function load(reason: 'poll' | 'other' = 'other'): Promise<void> {
     if (mine !== generation) return
     // The cards offer the agents of the setups they launch in, and a load after the poll saw the
     // active project change may find the selected worktree in another setup.
-    void loadAgents()
+    void loadAgents(answer.project.server?.id)
   }
   if (read(shownSettings)?.provider === 'jira-orca') void loadJiraSites()
-  if (reason !== 'poll') lastPolledProjectId = undefined
+  if (reason !== 'poll') lastPolledProject = undefined
   // Only a ready list reports the Starts under way.
-  if (answer.kind === 'ready') showStarting(answer.starting, askedAt)
-  else showStarting([], 0)
-  if (answer.kind === 'ready' && answer.worktrees) agentsReported(answer.project.id, answer.worktrees)
+  if (answer.kind === 'ready') showStarting(onMachine(answer.project), answer.starting, askedAt)
+  else set(starting, {})
+  if (answer.kind === 'ready' && answer.worktrees) agentsReported(onMachine(answer.project), answer.worktrees)
   worktreesShownAt = worktreesAskedAt
   if (savedTrackerSettings !== null) listedTrackerSettingsVersion = savedTrackerSettings
   set(list, answer)
@@ -1592,10 +1627,10 @@ async function searchTracker(query: string, reason: 'poll' | 'other' = 'other'):
   if (before?.query !== query || before.kind !== 'ready') set(trackerSearch, { query, kind: 'loading' })
   const { answer, askedAt, worktreesAskedAt } = await askTasks({ query })
   if (mine !== generation) return
-  if (reason !== 'poll') lastPolledProjectId = undefined
+  if (reason !== 'poll') lastPolledProject = undefined
   const current = read(list)
   if (current?.kind !== 'ready') return
-  if (answer.kind === 'error' && (answer.project === null || answer.project.id === current.project.id)) {
+  if (answer.kind === 'error' && (answer.project === null || isSameProject(onMachine(answer.project), onMachine(current.project)))) {
     set(trackerSearch, { query, kind: 'error', message: answer.message })
     set(loading, false)
     return
@@ -1604,8 +1639,8 @@ async function searchTracker(query: string, reason: 'poll' | 'other' = 'other'):
     set(trackerSearch, null)
     return load()
   }
-  showStarting(answer.starting, askedAt)
-  if (answer.worktrees) agentsReported(answer.project.id, answer.worktrees)
+  showStarting(onMachine(answer.project), answer.starting, askedAt)
+  if (answer.worktrees) agentsReported(onMachine(answer.project), answer.worktrees)
   worktreesShownAt = worktreesAskedAt
   set(list, { ...current, worktrees: answer.worktrees, worktreesError: answer.worktreesError, warning: answer.warning })
   set(trackerSearch, { query, kind: 'ready', tasks: answer.tasks, nextCursor: answer.nextCursor, truncated: answer.truncated, queryCount: answer.queryCount })
@@ -1649,9 +1684,10 @@ async function askTasks(
   }
 }
 
-/** Whether `answer` is a page of the same list as `shown`: of the same project, tracker and filter. */
+/** Whether `answer` is a page of the same list as `shown`: of the same project on the same machine,
+ *  tracker and filter. */
 function isSameList(answer: TaskList, shown: ReadyTaskList): answer is ReadyTaskList {
-  return answer.kind === 'ready' && answer.project.id === shown.project.id && answer.provider === shown.provider && answer.filterId === shown.filterId
+  return answer.kind === 'ready' && isSameProject(onMachine(answer.project), onMachine(shown.project)) && answer.provider === shown.provider && answer.filterId === shown.filterId
 }
 
 /** Goes back from the tracker search to the loaded list as it was, with the text filter, dropping
@@ -1659,7 +1695,7 @@ function isSameList(answer: TaskList, shown: ReadyTaskList): answer is ReadyTask
  *  the active project changed, so the next poll measures against the list. */
 function leaveTrackerSearch(): void {
   if (read(trackerSearch) === null) return
-  if (read(loading)) lastPolledProjectId = undefined
+  if (read(loading)) lastPolledProject = undefined
   generation++
   set(trackerSearch, null)
   set(loading, false)
@@ -1727,10 +1763,10 @@ async function loadMore(): Promise<void> {
   loadChoiceModels(false)
 }
 
-/** The listed project's id, when the list is ready. */
-function readyProjectId(): string | null {
+/** The listed project on its machine, when the list is ready. */
+function readyProject(): ProjectOnMachine | null {
   const current = read(list)
-  return current?.kind === 'ready' ? current.project.id : null
+  return current?.kind === 'ready' ? onMachine(current.project) : null
 }
 
 /** Reads the task worktrees again and puts them in the list, keeping its loaded pages. Answers
@@ -1740,17 +1776,17 @@ function readyProjectId(): string | null {
  *  `runningStartsStay` keeps the cards of the Starts still running as they are, with their
  *  spinner: such a Start reads the worktrees itself when it ends. */
 async function refreshWorktrees(
-  projectId: string,
+  project: ProjectOnMachine,
   { runningStartsStay = false } = {}
 ): Promise<Record<string, TaskWorktree> | null> {
   const askedAt = ++worktreesClock
   try {
-    const answer = await plugin.request('worktrees.load', { projectId })
+    const answer = await plugin.request('worktrees.load', project)
     const current = read(list)
-    if (answer.kind !== 'ready' || current?.kind !== 'ready' || current.project.id !== projectId) return null
+    if (answer.kind !== 'ready' || current?.kind !== 'ready' || !isSameProject(onMachine(current.project), project)) return null
     if (askedAt < worktreesShownAt) return current.worktrees
-    const worktrees = runningStartsStay ? withRunningStartsAsShown(answer.worktrees, current.worktrees) : answer.worktrees
-    agentsReported(projectId, worktrees)
+    const worktrees = runningStartsStay ? withRunningStartsAsShown(project, answer.worktrees, current.worktrees) : answer.worktrees
+    agentsReported(project, worktrees)
     worktreesShownAt = askedAt
     set(list, { ...current, worktrees, worktreesError: null })
     // A task worktree may be new in a setup whose agents weren't read, such as one made outside Kickoff,
@@ -1763,15 +1799,16 @@ async function refreshWorktrees(
   }
 }
 
-/** The `fresh` worktrees, with those of the Starts still running as `shown` has them. A Start
- *  reading the worktrees for its end isn't running any more. */
+/** The `fresh` worktrees of `project`, the listed one, with those of the Starts still running as
+ *  `shown` has them. A Start reading the worktrees for its end isn't running any more. */
 function withRunningStartsAsShown(
+  project: ProjectOnMachine,
   fresh: Record<string, TaskWorktree>,
   shown: Record<string, TaskWorktree> | null
 ): Record<string, TaskWorktree> {
   const worktrees = { ...fresh }
   for (const key of Object.keys(read(starting))) {
-    if (ending.has(key)) continue
+    if (ending.has(cardKey(project, key))) continue
     const before = shown?.[key]
     if (before) worktrees[key] = before
     else delete worktrees[key]
@@ -1786,8 +1823,8 @@ function refreshWorktreesLater(): void {
   workspacesTimer = setTimeout(() => {
     workspacesTimer = null
     if (read(loading)) return refreshWorktreesLater()
-    const projectId = readyProjectId()
-    if (projectId) void refreshWorktrees(projectId, { runningStartsStay: true })
+    const project = readyProject()
+    if (project) void refreshWorktrees(project, { runningStartsStay: true })
   }, WORKSPACE_REFRESH_MS)
 }
 
@@ -1797,40 +1834,40 @@ function cancelWorktreesRefresh(): void {
   workspacesTimer = null
 }
 
-function setTaskError(key: string, message: string | null): void {
-  update(taskErrors, (errors) => {
-    const { [key]: _, ...rest } = errors
-    return message === null ? rest : { ...rest, [key]: message }
-  })
+function setTaskError(project: ProjectOnMachine, taskKey: string, message: string | null): void {
+  const key = cardKey(project, taskKey)
+  update(taskErrors, (errors) => (message === null ? withoutKey(errors, key) : { ...errors, [key]: message }))
 }
 
-/** Shows the spinner on the tasks the worker reports under way in a report asked for at
- *  `askedAt`, on those whose `task.start` hasn't answered yet, and on those that went under way
- *  after the report was asked for. */
-function showStarting(reported: string[], askedAt: number): void {
+/** Shows the spinner on the tasks of `project`, the one being listed, that the worker reports under
+ *  way in a report asked for at `askedAt`, on those whose `task.start` hasn't answered yet, and on
+ *  those that went under way after the report was asked for. */
+function showStarting(project: ProjectOnMachine, reported: string[], askedAt: number): void {
   for (const [key, since] of underWaySince) if (since < askedAt) underWaySince.delete(key)
-  const keys = [...reported, ...requested, ...underWaySince.keys()]
-  set(starting, Object.fromEntries(keys.map((key): [string, true] => [key, true])))
+  const prefix = cardKey(project, '')
+  const own = [...requested, ...underWaySince.keys()].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))
+  set(starting, Object.fromEntries([...reported, ...own].map((key): [string, true] => [key, true])))
 }
 
 async function startTask(task: Task): Promise<void> {
-  const projectId = readyProjectId()
-  if (!projectId || read(starting)[task.key]) return
-  requested.add(task.key)
+  const project = readyProject()
+  if (!project || read(starting)[task.key]) return
+  const key = cardKey(project, task.key)
+  requested.add(key)
   update(starting, (keys): Record<string, true> => ({ ...keys, [task.key]: true as const }))
-  setTaskError(task.key, null)
-  const answer = await askStart(projectId, task)
-  requested.delete(task.key)
-  const early = endedEarly.get(task.key)
-  endedEarly.delete(task.key)
+  setTaskError(project, task.key, null)
+  const answer = await askStart(project, task)
+  requested.delete(key)
+  const early = endedEarly.get(key)
+  endedEarly.delete(key)
   if (answer.ok && answer.underWay) {
     // The worker posts `start.ended` when the create ends.
     if (early) await endStart(early)
-    else underWaySince.set(task.key, ++startClock)
+    else underWaySince.set(key, ++startClock)
     return
   }
   // The task already had its worktree, or the Start failed before any create: no agent is starting.
-  await finishStart(projectId, task.key, answer.ok ? null : answer.message, false)
+  await finishStart(project, task.key, answer.ok ? null : answer.message, false)
 }
 
 /** What a Start or a Run here of the task asks the worker: what its card shows, with its
@@ -1839,19 +1876,20 @@ async function startTask(task: Task): Promise<void> {
  *  worktree, if any. Without a choice on the card, the worker launches the template's. */
 function launchOf(shown: ShownSettings, task: Task, worktree: TaskWorktree | null): LaunchRequest {
   const agent = choiceMadeOnCard(shown, task.key, launchAgents(read(availableAgents), worktree))
-  return { projectId: shown.projectId, task: withCutDescription(task), templateId: chosenTemplateId(shown, task.key), ...(agent ? { agent } : {}) }
+  const { projectId, server } = shown
+  return { projectId, ...(server !== undefined ? { server } : {}), task: withCutDescription(task), templateId: chosenTemplateId(shown, task.key), ...(agent ? { agent } : {}) }
 }
 
 /** Saves pending settings, then asks the worker to start the task with the template and agent
  *  chosen for it. A failed save asks the worker nothing, so the task didn't start. */
-async function askStart(projectId: string, task: Task): Promise<StartResult> {
+async function askStart(project: ProjectOnMachine, task: Task): Promise<StartResult> {
   try {
     await settingsSave.saveNow()
   } catch (error) {
     return { ok: false, message: `Couldn't save Project settings (${errorCode(error)}), so ${task.key} didn't start. Try again.` }
   }
   try {
-    const shown = await settingsShownFor(projectId)
+    const shown = await settingsShownFor(project)
     if (!shown.ok) return shown
     return await plugin.request('task.start', launchOf(shown.settings, task, null), { timeoutMs: START_TIMEOUT_MS })
   } catch (error) {
@@ -1865,19 +1903,19 @@ async function askStart(projectId: string, task: Task): Promise<StartResult> {
  *  then a failure's message. Kickoff keeps no record of it: a worktree the agent links to the task
  *  shows through the worktree refresh. */
 function runTaskHere(task: Task, worktree: TaskWorktree | null): Promise<void> {
-  const projectId = readyProjectId()
-  if (!projectId) return Promise.resolve()
-  const key = cardKey(projectId, task.key)
+  const project = readyProject()
+  if (!project) return Promise.resolve()
+  const key = cardKey(project, task.key)
   const running = hereRuns.get(key)
   if (running) return running
   update(runningHere, (keys): Record<string, true> => ({ ...keys, [key]: true as const }))
-  setTaskError(task.key, null)
-  const run = askRunHere(projectId, task, worktree).then((answer) => {
+  setTaskError(project, task.key, null)
+  const run = askRunHere(project, task, worktree).then((answer) => {
     // A panel opened again since then has its own Run heres, which this one must not end.
     if (hereRuns.get(key) !== run) return
     hereRuns.delete(key)
     update(runningHere, ({ [key]: _, ...rest }) => rest)
-    if (!answer.ok && readyProjectId() === projectId) setTaskError(task.key, answer.message)
+    if (!answer.ok && isSameProject(readyProject(), project)) setTaskError(project, task.key, answer.message)
   })
   hereRuns.set(key, run)
   return run
@@ -1885,14 +1923,14 @@ function runTaskHere(task: Task, worktree: TaskWorktree | null): Promise<void> {
 
 /** Saves pending settings, then asks the worker to run the task here with the template and agent
  *  chosen for it, where its card showed. A failed save asks the worker nothing. Never rejects. */
-async function askRunHere(projectId: string, task: Task, worktree: TaskWorktree | null): Promise<ActionResult> {
+async function askRunHere(project: ProjectOnMachine, task: Task, worktree: TaskWorktree | null): Promise<ActionResult> {
   try {
     await settingsSave.saveNow()
   } catch (error) {
     return { ok: false, message: `Couldn't save Project settings (${errorCode(error)}), so ${task.key} didn't run here. Try again.` }
   }
   try {
-    const shown = await settingsShownFor(projectId)
+    const shown = await settingsShownFor(project)
     if (!shown.ok) return shown
     const taskWorktreeId = worktree?.worktreeId ?? null
     return await plugin.request('task.runHere', { ...launchOf(shown.settings, task, worktree), taskWorktreeId }, { timeoutMs: RUN_HERE_TIMEOUT_MS })
@@ -1903,9 +1941,9 @@ async function askRunHere(projectId: string, task: Task, worktree: TaskWorktree 
 
 /** The listed project's settings as shown, read again when a load couldn't read them, or why they
  *  can't be read: a Start or a Run here needs its template's id, and never falls back to another. */
-async function settingsShownFor(projectId: string): Promise<{ ok: true; settings: ShownSettings } | { ok: false; message: string }> {
+async function settingsShownFor(project: ProjectOnMachine): Promise<{ ok: true; settings: ShownSettings } | { ok: false; message: string }> {
   const current = read(list)
-  if (read(shownSettings)?.projectId !== projectId && current?.kind === 'ready' && current.project.id === projectId) {
+  if (!isSameProject(read(shownSettings), project) && current?.kind === 'ready' && isSameProject(onMachine(current.project), project)) {
     try {
       await showSettings(current.project)
     } catch (error) {
@@ -1913,29 +1951,31 @@ async function settingsShownFor(projectId: string): Promise<{ ok: true; settings
     }
   }
   const settings = read(shownSettings)
-  if (settings?.projectId !== projectId) return { ok: false, message: "Couldn't read the prompt templates of this project. Reload the tasks and try again." }
+  if (!settings || !isSameProject(settings, project)) return { ok: false, message: "Couldn't read the prompt templates of this project. Reload the tasks and try again." }
   return { ok: true, settings }
 }
 
 /** Asks the worker which Starts are under way, while a spinner shows for one this panel isn't
  *  asking about: a worker that restarted knows none, and posts no end. */
 async function checkStarts(): Promise<void> {
-  const projectId = readyProjectId()
-  if (!projectId || !Object.keys(read(starting)).some((key) => !requested.has(key))) return
+  const project = readyProject()
+  if (!project || !Object.keys(read(starting)).some((key) => !requested.has(cardKey(project, key)))) return
   const askedAt = ++startClock
-  const answer = await plugin.request('starts.load', { projectId })
-  if (readyProjectId() === projectId) showStarting(answer.starting, askedAt)
+  const answer = await plugin.request('starts.load', project)
+  if (isSameProject(readyProject(), project)) showStarting(project, answer.starting, askedAt)
 }
 
 /** A Start's create ended in the worker. */
 function onStartEnded(end: StartEnded): void {
-  if (requested.has(end.taskKey)) endedEarly.set(end.taskKey, end)
+  const key = cardKey(end, end.taskKey)
+  if (requested.has(key)) endedEarly.set(key, end)
   else void endStart(end)
 }
 
 async function endStart(end: StartEnded): Promise<void> {
-  if (readyProjectId() !== end.projectId) return
-  await finishStart(end.projectId, end.taskKey, end.ok ? null : end.message, true)
+  const project = readyProject()
+  if (!project || !isSameProject(project, end)) return
+  await finishStart(project, end.taskKey, end.ok ? null : end.message, true)
 }
 
 /** Clears a Start's spinner once Orca's worktrees are read again, and shows its error unless the
@@ -1946,48 +1986,48 @@ async function endStart(end: StartEnded): Promise<void> {
  *  no agent. The read ends the mark when Orca already reports the agent (`agentsReported`), and so
  *  does a read that finds no worktree or a project that changed. A mark that is left gets one more
  *  read later. */
-async function finishStart(projectId: string, key: string, error: string | null, createEnded: boolean): Promise<void> {
-  if (createEnded) update(agentStarting, (keys) => ({ ...keys, [key]: projectId }))
+async function finishStart(project: ProjectOnMachine, taskKey: string, error: string | null, createEnded: boolean): Promise<void> {
+  const key = cardKey(project, taskKey)
+  if (createEnded) update(agentStarting, (keys): Record<string, true> => ({ ...keys, [key]: true }))
   ending.add(key)
-  const worktrees = await refreshWorktrees(projectId)
+  const worktrees = await refreshWorktrees(project)
   ending.delete(key)
   underWaySince.delete(key)
-  update(starting, ({ [key]: _, ...rest }) => rest)
-  const worktree = worktrees?.[key]
-  const shown = readyProjectId() === projectId
-  if (!shown || !worktree) stopAgentStarting(projectId, key)
+  const worktree = worktrees?.[taskKey]
+  const shown = isSameProject(readyProject(), project)
+  if (!shown || !worktree) stopAgentStarting(project, taskKey)
+  // The spinners are the listed project's: another one's task can have the same key.
   if (!shown) return
-  setTaskError(key, worktree ? null : error)
-  if (createEnded && read(agentStarting)[key] === projectId) checkAgentLater(projectId, key)
+  update(starting, (keys) => withoutKey(keys, taskKey))
+  setTaskError(project, taskKey, worktree ? null : error)
+  if (createEnded && read(agentStarting)[key]) checkAgentLater(project, taskKey)
 }
 
 /** Stops showing the task's agent as starting in the project. */
-function stopAgentStarting(projectId: string, key: string): void {
-  update(agentStarting, (keys) => {
-    if (keys[key] !== projectId) return keys
-    const { [key]: _, ...rest } = keys
-    return rest
-  })
+function stopAgentStarting(project: ProjectOnMachine, taskKey: string): void {
+  const key = cardKey(project, taskKey)
+  update(agentStarting, (keys) => (key in keys ? withoutKey(keys, key) : keys))
 }
 
 /** Reads the worktrees again after a pause for a task whose agent shows as starting; from then on
  *  the card shows what Orca reports. */
-function checkAgentLater(projectId: string, key: string): void {
+function checkAgentLater(project: ProjectOnMachine, taskKey: string): void {
+  const key = cardKey(project, taskKey)
   const earlier = agentChecks.get(key)
   if (earlier !== undefined) clearTimeout(earlier)
   agentChecks.set(
     key,
     setTimeout(() => {
       agentChecks.delete(key)
-      void refreshWorktrees(projectId).finally(() => stopAgentStarting(projectId, key))
+      void refreshWorktrees(project).finally(() => stopAgentStarting(project, taskKey))
     }, AGENT_CHECK_MS)
   )
 }
 
 /** Stops showing as starting the agents of the project's tasks whose worktree Orca now reports
  *  running one. */
-function agentsReported(projectId: string, worktrees: Record<string, TaskWorktree>): void {
-  for (const key of Object.keys(read(agentStarting))) if (worktrees[key]?.agent) stopAgentStarting(projectId, key)
+function agentsReported(project: ProjectOnMachine, worktrees: Record<string, TaskWorktree>): void {
+  for (const [taskKey, worktree] of Object.entries(worktrees)) if (worktree.agent) stopAgentStarting(project, taskKey)
 }
 
 /** Cancels the pending reads of `checkAgentLater`, when the panel closes. */
@@ -1996,13 +2036,13 @@ function cancelAgentChecks(): void {
   agentChecks.clear()
 }
 
-async function openWorktree(key: string, worktreeId: string): Promise<void> {
-  setTaskError(key, null)
+async function openWorktree(project: ProjectOnMachine, taskKey: string, worktreeId: string): Promise<void> {
+  setTaskError(project, taskKey, null)
   try {
     const answer = await plugin.request('worktree.open', { worktreeId })
-    if (!answer.ok) setTaskError(key, answer.message)
+    if (!answer.ok) setTaskError(project, taskKey, answer.message)
   } catch (error) {
-    setTaskError(key, `Kickoff's worker didn't answer (${errorCode(error)}).`)
+    setTaskError(project, taskKey, `Kickoff's worker didn't answer (${errorCode(error)}).`)
   }
 }
 
@@ -2010,12 +2050,18 @@ function errorCode(error: unknown): string {
   return isRecord(error) && typeof error.code === 'string' ? error.code : 'unknown error'
 }
 
-/** The listed project's id, null when no project is selected, or undefined when the list says
- *  neither. */
-function listedProjectId(): string | null | undefined {
+/** The project the list is of, with or without tasks to show, or null when it names none. */
+function listedProject(): ProjectRef | null {
   const current = read(list)
-  if (current?.kind === 'no-project') return null
-  return current && 'project' in current && current.project ? current.project.id : undefined
+  return current && 'project' in current ? current.project : null
+}
+
+/** The listed project by `machineKey`, null when no project is selected, or undefined when the list
+ *  says neither. */
+function listedProjectKey(): string | null | undefined {
+  if (read(list)?.kind === 'no-project') return null
+  const project = listedProject()
+  return project ? machineKey(onMachine(project)) : undefined
 }
 
 export function setup(ctx: PanelContext): void {
@@ -2040,7 +2086,7 @@ export function setup(ctx: PanelContext): void {
   // and not while a load is under way. An answer is measured against the last one, so a project
   // the list can't show reloads it once, not on every poll; after any other load it is measured
   // against the list.
-  lastPolledProjectId = undefined
+  lastPolledProject = undefined
   set(agentStarting, {})
   set(cardTemplates, {})
   set(cardChoices, {})
@@ -2054,10 +2100,8 @@ export function setup(ctx: PanelContext): void {
   set(filtersOpen, true)
   set(settingsChoice, 'auto')
   // An answer still on its way to the panel closed before is dropped.
-  agentsAsked++
-  set(availableAgents, null)
-  for (const [key, asked] of modelsAsked) modelsAsked.set(key, asked + 1)
-  set(agentModels, {})
+  forgetAgents()
+  agentsServer = undefined
   viewStateFor = undefined
   set(fieldText, '')
   set(trackerSearch, null)
@@ -2072,16 +2116,18 @@ export function setup(ctx: PanelContext): void {
     try {
       const answer = await plugin.request('project.active', {})
       if (!('projectId' in answer)) return
-      const before = lastPolledProjectId === undefined ? listedProjectId() : lastPolledProjectId
-      lastPolledProjectId = answer.projectId
-      if (before !== undefined && answer.projectId !== before) {
+      const { projectId, server, setup: selectedSetup } = answer
+      const active = projectId === null ? null : machineKey({ projectId, server })
+      const before = lastPolledProject === undefined ? listedProjectKey() : lastPolledProject
+      lastPolledProject = active
+      if (before !== undefined && active !== before) {
         // The tracker search narrowed the other project's list.
         leaveTrackerSearch()
         void load('poll')
       } else {
         // Another worktree of the project may be selected now, in another setup: the cards of tasks
         // not started launch there.
-        loadAgentsWhenMissing(answer.setup, null)
+        loadAgentsWhenMissing(selectedSetup, null)
         await checkStarts()
       }
     } catch {
@@ -2097,7 +2143,7 @@ export function setup(ctx: PanelContext): void {
 
 export default function Panel() {
   const current = read(list)
-  const project = current && 'project' in current ? current.project : null
+  const project = listedProject()
   const draft = read(templateDraft)
   const shown = read(shownSettings)
   if (draft && shown?.projectId === draft.projectId) {
@@ -2158,15 +2204,28 @@ function Header({ projectName, gear }: { projectName: string | null; gear: boole
   )
 }
 
-/** A view's title, after a muted `prefix` when there is one, with its actions on the right. */
+/** A view's title, after a muted `prefix` when there is one, with its actions on the right, which keep
+ *  their size however long the title is. For a project on a paired server, a pill beside the
+ *  project's name says the server's: after the title of the list, which is that name (`level` 2),
+ *  and after the prefix of a settings view, which holds it. The parts then wrap, and a pill still
+ *  wider than the row is cut: a Badge alone never shrinks, but a truncated Text cuts what it holds. */
 function TitleRow({ prefix, title, level, children }: { prefix: string | null; title: string; level: 2 | 3; children?: OrcaNode }) {
+  const server = listedProject()?.server
+  const pill = server ? (
+    <Text truncate>
+      <Badge tone="accent">{server.name}</Badge>
+    </Text>
+  ) : null
   return (
     <Box direction="row" justify="between" align="center" gap="xs">
-      <Box direction="row" align="center" gap="xs" grow minWidth={0}>
+      <Box direction="row" align="center" gap="xs" grow minWidth={0} wrap={server !== undefined}>
         {prefix !== null ? <Text muted>{prefix}</Text> : null}
-        <Heading level={level}>{title}</Heading>
+        {level === 3 ? pill : null}
+        {/* Text breaks a name with no spaces, which a Heading alone would draw over the actions. */}
+        <Heading level={level}>{level === 2 ? <Text>{title}</Text> : title}</Heading>
+        {level === 2 ? pill : null}
       </Box>
-      {children}
+      <Box shrink={false}>{children}</Box>
     </Box>
   )
 }
@@ -3092,6 +3151,12 @@ function ReadyList({ list }: { list: ReadyTaskList }) {
           <Text>{`Couldn't read Orca's worktrees, so Start and Run here are off. ${list.worktreesError ?? ''}`.trim()}</Text>
         </Callout>
       ) : null}
+      {/* Orca shows no tooltip on a button that is off, so the reason is written out too. */}
+      {list.project.server ? (
+        <Text size="sm" muted>
+          {NO_LAUNCH_ON_SERVER}
+        </Text>
+      ) : null}
       <FiltersSection projectId={list.project.id} words={query}>
         <Stack gap="xs">
           <Input
@@ -3169,7 +3234,7 @@ function LoadedTasks({ list, words }: { list: ReadyTaskList; words: string }) {
           {`No loaded task matches "${words}".`}
         </Text>
       ) : (
-        tasks.map((task) => <TaskCard key={task.key} task={task} projectId={list.project.id} worktrees={list.worktrees} />)
+        tasks.map((task) => <TaskCard key={task.key} task={task} project={onMachine(list.project)} worktrees={list.worktrees} />)
       )}
       {list.nextCursor !== null ? <LoadMore count={list.tasks.length} /> : null}
       {list.truncated ? (
@@ -3211,7 +3276,7 @@ function SearchResults({ found, list, tracker }: { found: TrackerSearch; list: R
               {`No task in ${tracker} matches "${found.query}".`}
             </Text>
           ) : (
-            found.tasks.map((task) => <TaskCard key={task.key} task={task} projectId={list.project.id} worktrees={list.worktrees} />)
+            found.tasks.map((task) => <TaskCard key={task.key} task={task} project={onMachine(list.project)} worktrees={list.worktrees} />)
           )}
           {found.nextCursor !== null ? <LoadMore count={found.tasks.length} /> : null}
           {found.truncated ? (
@@ -3259,16 +3324,19 @@ function assigneeLine(task: Task): string | null {
  *  of the agent choice a launch uses. While a Start or a Run here is under way, a spinner takes the
  *  place of the launch row and the summary. Run here launches in the worktree the card shows, else
  *  in the selected one. A started task's card, one with a task worktree, draws its border in the
- *  theme's accent; the worktree's row still says it is started, so the colour replaces nothing. */
-function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: string; worktrees: Record<string, TaskWorktree> | null }) {
+ *  theme's accent; the worktree's row still says it is started, so the colour replaces nothing. On a
+ *  paired server the worktree's name is no link, since Orca can't bring that worktree to the front
+ *  here, and Start and Run here are off. */
+function TaskCard({ task, project, worktrees }: { task: Task; project: ProjectOnMachine; worktrees: Record<string, TaskWorktree> | null }) {
+  const onServer = project.server !== undefined
   // Every GitHub task is open, so its status says nothing.
   const status = task.tracker !== 'github' ? task.status : null
   const worktree = worktrees?.[task.key] ?? null
   const isStarting = worktree === null && read(starting)[task.key] === true
-  const isRunningHere = !isStarting && read(runningHere)[cardKey(projectId, task.key)] === true
-  const error = read(taskErrors)[task.key]
+  const isRunningHere = !isStarting && read(runningHere)[cardKey(project, task.key)] === true
+  const error = read(taskErrors)[cardKey(project, task.key)]
   const assignees = assigneeLine(task)
-  const agent = worktree ? agentLine(worktree, read(agentStarting)[task.key] === projectId) : null
+  const agent = worktree ? agentLine(worktree, read(agentStarting)[cardKey(project, task.key)] === true) : null
   return (
     <Box border={worktree ? 'accent' : true} radius="md" padding="sm" direction="column" gap="sm" shrink={false}>
       <Text>
@@ -3282,9 +3350,25 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
           ))}
         </Box>
       ) : null}
-      {worktree ? (
+      {worktree && onServer ? (
+        <Box direction="row" align="center" gap="xs">
+          <Text size="sm" truncate>
+            {worktree.name}
+          </Text>
+          {/* Only a button can have a tooltip. */}
+          <Box shrink={false}>
+            <IconButton
+              icon="info"
+              size="xs"
+              variant="ghost"
+              label={`Where ${worktree.name} is`}
+              tooltip={`Select ${worktree.name} in Orca's sidebar to go to it`}
+            />
+          </Box>
+        </Box>
+      ) : worktree ? (
         <Text size="sm" truncate>
-          <Link onPress={() => void openWorktree(task.key, worktree.worktreeId)}>{worktree.name}</Link>
+          <Link onPress={() => void openWorktree(project, task.key, worktree.worktreeId)}>{worktree.name}</Link>
         </Text>
       ) : null}
       {assignees !== null ? (
@@ -3303,15 +3387,15 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
         <Spinner label={`Running ${task.key} here`} />
       ) : (
         <Box direction="row" align="center" justify="end" gap="xs">
-          <CardTemplate task={task} projectId={projectId} />
+          <CardTemplate task={task} project={project} />
           <Box shrink={false}>
             <IconButton
               key={`run-here:${task.key}`}
               icon="terminal"
               variant="outline"
               label={`Run ${task.key} here`}
-              tooltip={worktree ? `Run in ${worktree.name}` : 'Run here, in the selected worktree'}
-              disabled={worktrees === null}
+              tooltip={onServer ? NO_LAUNCH_ON_SERVER : worktree ? `Run in ${worktree.name}` : 'Run here, in the selected worktree'}
+              disabled={worktrees === null || onServer}
               onPress={() => void runTaskHere(task, worktree)}
             />
           </Box>
@@ -3322,15 +3406,15 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
                 icon="play"
                 variant="outline"
                 label={`Start ${task.key}`}
-                tooltip="Start in a new worktree"
-                disabled={worktrees === null}
+                tooltip={onServer ? NO_LAUNCH_ON_SERVER : 'Start in a new worktree'}
+                disabled={worktrees === null || onServer}
                 onPress={() => void startTask(task)}
               />
             </Box>
           )}
         </Box>
       )}
-      {isStarting || isRunningHere ? null : <CardChoice key={`summary:${task.key}`} task={task} projectId={projectId} worktree={worktree} />}
+      {isStarting || isRunningHere ? null : <CardChoice key={`summary:${task.key}`} task={task} project={project} worktree={worktree} />}
       {isStarting ? (
         <Text size="sm" muted>
           Creating the worktree can take a minute.
@@ -3347,9 +3431,9 @@ function TaskCard({ task, projectId, worktrees }: { task: Task; projectId: strin
 
 /** The card's template `Select`, filling the launch row before Run here and, until the task is
  *  started, Start; only when the project has two or more templates. */
-function CardTemplate({ task, projectId }: { task: Task; projectId: string }) {
+function CardTemplate({ task, project }: { task: Task; project: ProjectOnMachine }) {
   const shown = read(shownSettings)
-  if (shown?.projectId !== projectId || shown.templates.length < 2) return null
+  if (!shown || !isSameProject(shown, project) || shown.templates.length < 2) return null
   return (
     <Box grow minWidth={0}>
       <Select
@@ -3357,7 +3441,7 @@ function CardTemplate({ task, projectId }: { task: Task; projectId: string }) {
         labelHidden
         value={chosenTemplateId(shown, task.key)}
         options={templateOptions(shown.templates)}
-        onChange={(id) => chooseCardTemplate(projectId, task.key, id)}
+        onChange={(id) => chooseCardTemplate(project, task.key, id)}
       />
     </Box>
   )
@@ -3366,8 +3450,8 @@ function CardTemplate({ task, projectId }: { task: Task; projectId: string }) {
 /** Chooses the template on the task's card, which drops the agent choice made on the card, its
  *  model and effort included: the card shows the new template's agent choice, whose models are
  *  read when they weren't yet. */
-function chooseCardTemplate(projectId: string, taskKey: string, id: string): void {
-  const key = cardKey(projectId, taskKey)
+function chooseCardTemplate(project: ProjectOnMachine, taskKey: string, id: string): void {
+  const key = cardKey(project, taskKey)
   update(cardTemplates, (chosen) => ({ ...chosen, [key]: id }))
   update(cardChoices, (chosen) => withoutKey(chosen, key))
   loadChoiceModels(false)
@@ -3381,14 +3465,14 @@ function chooseCardTemplate(projectId: string, taskKey: string, id: string): voi
  *  written to the template, holds only while the card keeps the template it was made on, and
  *  choosing the template's own again leaves the choice to the template. The card draws none while
  *  its Start or Run here is under way (`TaskCard`). */
-function CardChoice({ task, projectId, worktree }: { task: Task; projectId: string; worktree: TaskWorktree | null }) {
+function CardChoice({ task, project, worktree }: { task: Task; project: ProjectOnMachine; worktree: TaskWorktree | null }) {
   const shown = read(shownSettings)
   const answer = read(availableAgents)
   const agents = launchAgents(answer, worktree)
-  if (shown?.projectId !== projectId || agents?.kind !== 'ready') return null
+  if (!shown || !isSameProject(shown, project) || agents?.kind !== 'ready') return null
   const options = cardAgentOptions(agents, agentOf(templateAgent(shown, task.key)))
   if (options === null) return null
-  const key = cardKey(projectId, task.key)
+  const key = cardKey(project, task.key)
   const choice = cardChoice(shown, task.key, agents)
   const models = choiceModels(answer, worktree, agentOf(choice))
   return (
@@ -3405,9 +3489,9 @@ function CardChoice({ task, projectId, worktree }: { task: Task; projectId: stri
         startsToo={worktree === null}
         disabled={false}
         testKey={task.key}
-        onAgent={(agent) => chooseCardAgent(projectId, task.key, choice, agent)}
-        onModel={(model) => chooseCardModel(projectId, task.key, choice, models, model)}
-        onEffort={(effort) => chooseCardEffort(projectId, task.key, choice, effort)}
+        onAgent={(agent) => chooseCardAgent(project, task.key, choice, agent)}
+        onModel={(model) => chooseCardModel(project, task.key, choice, models, model)}
+        onEffort={(effort) => chooseCardEffort(project, task.key, choice, effort)}
       />
     </Collapsible>
   )

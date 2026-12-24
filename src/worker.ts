@@ -11,11 +11,13 @@ import { CliError, cleanMessage, runOnMachine, systemRunCli, type RunCli } from 
 import { startBranch, worktreeName } from './naming'
 import {
   checkOrcaAnswer,
+  ENVIRONMENT_LIST_ARGS,
   findActiveProject,
   findActiveWorktreeId,
   findTaskWorktrees,
   findWorktree,
   launchedTerminal,
+  parsePairedServers,
   parseProjects,
   parseWorktreePs,
   parseWorktrees,
@@ -37,11 +39,15 @@ import {
   globalSettings,
   globalTemplates,
   listedFilter,
+  machineKey,
+  NO_LAUNCH_ON_SERVER,
+  onMachine,
   projectProvider,
   projectSettings,
   queryCount,
   readSettings,
   SETTINGS_KEY,
+  taskOnMachine,
   trackerOf,
   type ActionResult,
   type ActiveProjectResult,
@@ -52,7 +58,9 @@ import {
   type RunHereRequest,
   type LinearChoicesResult,
   type ModelsResult,
+  type PairedServer,
   type SetupAgentsResult,
+  type ProjectOnMachine,
   type ProjectRef,
   type ProjectSettings,
   type Settings,
@@ -83,11 +91,14 @@ import { buildPrompt, findTemplate, TEMPLATE_GONE } from './template'
  *  this long, so it doesn't make a second worktree. */
 const TIMEOUT_GUARD_MS = 5 * 60_000
 
-/** The machine every project is on until Kickoff finds the ones on paired servers (#226): no server. */
+/** What `runOn` takes for this machine: no paired server. */
 const THIS_MACHINE = null
 
 /** Why the agents of the selected worktree's setup can't be read when no worktree is selected. */
 const NO_ACTIVE_WORKTREE = "No worktree is selected in Orca, so Kickoff can't read the agents Orca can start there."
+
+/** Why the agents can't be read when the selection moved to another machine since they were asked for. */
+const SELECTED_ELSEWHERE = "The worktree selected in Orca is on another machine now, so Kickoff can't read the agents Orca can start there."
 
 /** Why an agent's models can't be read in a project host setup Orca lists no worktree of. */
 const NO_SETUP_WORKTREE = "Orca lists no worktree of this project's setup, so Kickoff can't read the agent's models there."
@@ -105,11 +116,29 @@ export default function activate(orca: OrcaWorkerApi): void {
   activateWith(orca, { run: systemRunCli(), now: Date.now, workerUrl: import.meta.url, readFile: (url) => readFile(url, 'utf8') })
 }
 
-/** The worktree selected in Orca, by its id, null when none is, with the worktrees of the machine it
- *  is on and `run` bound to that machine. */
-type Selection = { run: RunCli; selectedId: string | null; worktrees: OrcaWorktree[]; statuses: OrcaWorktreeStatus[] }
+/** The worktree selected in Orca, by its id, null when none is, with the machine it is on, the paired
+ *  server `server` or this machine when it is null, that machine's worktrees and `run` bound to it. */
+type Selection =
+  | { server: null; run: RunCli; selectedId: string | null; worktrees: OrcaWorktree[]; statuses: OrcaWorktreeStatus[] }
+  | ServerSelection
 
-type OrcaState = Selection & { projects: ProjectRef[] }
+/** `worktree ps` of a paired server doesn't say what is selected here, so it isn't read to find it. */
+type ServerSelection = { server: PairedServer; run: RunCli; selectedId: string; worktrees: OrcaWorktree[] }
+
+/** A machine's projects and worktrees, and `run` bound to it. */
+type MachineState = { run: RunCli; projects: ProjectRef[]; worktrees: OrcaWorktree[]; statuses: OrcaWorktreeStatus[] }
+
+type OrcaState = MachineState & { server: PairedServer | null; selectedId: string | null }
+
+/** Why the projects or worktrees of the paired server with the id `server` couldn't be read. */
+class ServerError extends CliError {
+  readonly server: string
+
+  constructor(server: string, cause: unknown) {
+    super(messageOf(cause), cause instanceof CliError && cause.timedOut, cause instanceof CliError ? cause.code : null)
+    this.server = server
+  }
+}
 
 /** `activate` with its dependencies passed in, so tests can answer for the CLIs. */
 export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl, readFile }: WorkerDependencies): void {
@@ -119,7 +148,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   /** Starts running their quick checks, by project and task, so a second Start joins the first. */
   const checking = new Map<string, Promise<StartResult>>()
   /** Starts whose `worktree create` runs, by project and task. */
-  const creating = new Map<string, { projectId: string; taskKey: string }>()
+  const creating = new Map<string, ProjectOnMachine & { taskKey: string }>()
   /** When the last Start of a task timed out, by project and task. */
   const timedOutAt = new Map<string, number>()
   /** Run heres still running, by project and task, so a second one joins the first. */
@@ -129,18 +158,96 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
    *  of a Selection: nothing else uses `runCli`. */
   const runOn = (server: string | null): RunCli => runOnMachine(runCli, server)
 
-  /** Finds the worktree selected in Orca. This is the only place that does: whatever needs the
-   *  selected worktree takes `selectedId` from here. */
+  /** The paired server each focused worktree was found on, by the worktree's id. */
+  const foundOn = new Map<string, PairedServer>()
+
+  /** Finds the worktree selected in Orca, on this machine or else on a paired server. This is the
+   *  only place that does: whatever needs the selected worktree takes `selectedId` from here, or,
+   *  for a launch on this machine, from `readThisMachine`. */
   async function readSelection(): Promise<Selection> {
     const run = runOn(THIS_MACHINE)
     const [worktrees, ps] = await Promise.all([run('orca', WORKTREE_LIST_ARGS), run('orca', WORKTREE_PS_ARGS)])
     const statuses = parseWorktreePs(ps)
-    return { run, selectedId: findActiveWorktreeId(statuses), worktrees: parseWorktrees(worktrees), statuses }
+    const selectedId = findActiveWorktreeId(statuses)
+    const onServer = selectedId === null ? await findOnServers() : null
+    return onServer ?? { server: null, run, selectedId, worktrees: parseWorktrees(worktrees), statuses }
   }
 
+  /** The paired server that has the workspace focused in Orca's window, with that worktree, or null
+   *  when none has it: no server is paired, or no worktree is selected. A server's own active
+   *  worktree says nothing here. The server an id was found on is asked alone from then on. When no
+   *  server has it but one couldn't be asked, that failure is thrown. */
+  async function findOnServers(): Promise<ServerSelection | null> {
+    const context = await orca.host.call('workspace.readContext').catch(() => null)
+    const id = context?.workspaceId
+    if (!id) return null
+    const known = foundOn.get(id)
+    if (known) {
+      try {
+        const selection = await findOn(known, id)
+        if (selection) return selection
+      } catch (error) {
+        // `invalid_argument`: Orca is no longer paired with it, or was paired again under another id.
+        if (!(error instanceof CliError && error.code === 'invalid_argument')) throw error
+      }
+      foundOn.delete(id)
+    }
+    // An Orca without the command has no paired servers.
+    const servers = await runOn(THIS_MACHINE)('orca', ENVIRONMENT_LIST_ARGS).then(parsePairedServers).catch(() => [])
+    const asked = servers.map((server) => findOn(server, id))
+    try {
+      // The first that has it, so a server that is off holds nothing up.
+      return await Promise.any(asked.map(async (answer) => (await answer) ?? Promise.reject(new Error('not there'))))
+    } catch {
+      const failure = (await Promise.allSettled(asked)).find((answer) => answer.status === 'rejected')
+      if (failure) throw failure.reason
+      return null
+    }
+  }
+
+  /** The worktree `id` on the paired server `server`, or null when that server doesn't list it. */
+  async function findOn(server: PairedServer, id: string): Promise<ServerSelection | null> {
+    const run = runOn(server.id)
+    const worktrees = await answerOf(server, run('orca', WORKTREE_LIST_ARGS).then(parseWorktrees))
+    if (!findWorktree(worktrees, id)) return null
+    foundOn.set(id, server)
+    return { server, run, selectedId: id, worktrees }
+  }
+
+  /** The projects and worktrees of the machine the selected worktree is on. This machine is always
+   *  asked for its projects: asking at once keeps a project here as fast as it can be. */
   async function readOrca(): Promise<OrcaState> {
-    const [projects, selection] = await Promise.all([runOn(THIS_MACHINE)('orca', PROJECT_LIST_ARGS), readSelection()])
-    return { projects: parseProjects(projects), ...selection }
+    const [localProjects, selection] = await Promise.all([runOn(THIS_MACHINE)('orca', PROJECT_LIST_ARGS), readSelection()])
+    const { server, run } = selection
+    if (server === null) return { ...selection, projects: parseProjects(localProjects) }
+    const [projects, statuses] = await answerOf(
+      server,
+      Promise.all([run('orca', PROJECT_LIST_ARGS).then((stdout) => parseProjects(stdout, server)), run('orca', WORKTREE_PS_ARGS).then(parseWorktreePs)])
+    )
+    return { ...selection, projects, statuses }
+  }
+
+  /** `answer`, read from the paired server `server`, with any failure as a `ServerError`. */
+  async function answerOf<T>(server: PairedServer, answer: Promise<T>): Promise<T> {
+    try {
+      return await answer
+    } catch (error) {
+      throw new ServerError(server.id, error)
+    }
+  }
+
+  /** The projects and worktrees of the machine `server`, whatever is selected in Orca. */
+  async function readMachine(server: string | null): Promise<MachineState> {
+    const run = runOn(server)
+    const [projects, worktrees, ps] = await Promise.all([run('orca', PROJECT_LIST_ARGS), run('orca', WORKTREE_LIST_ARGS), run('orca', WORKTREE_PS_ARGS)])
+    return { run, projects: parseProjects(projects), worktrees: parseWorktrees(worktrees), statuses: parseWorktreePs(ps) }
+  }
+
+  /** What a launch on this machine reads: this machine's projects and worktrees, and its selected
+   *  worktree, null while the selected one is on a paired server. */
+  async function readThisMachine(): Promise<MachineState & { selectedId: string | null }> {
+    const state = await readMachine(THIS_MACHINE)
+    return { ...state, selectedId: findActiveWorktreeId(state.statuses) }
   }
 
   /** The agents Orca can start in the project host setup of the worktree `worktreeId`, read each
@@ -156,12 +263,14 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   /** The agents of each project host setup the active project's cards launch in: the selected
    *  worktree's, for the Prompt templates view's Agent and the cards of tasks not started, and those of the
    *  project's task worktrees, for their cards. Each setup is read once, on the first of its
-   *  worktrees. A failure is data, the whole answer's or one setup's. */
-  async function loadAgents(): Promise<SetupAgentsResult> {
+   *  worktrees. The panel asks for the agents of the machine its list is on, `server`, and gets none
+   *  when the selection is on another by now. A failure is data, the whole answer's or one setup's. */
+  async function loadAgents(server: string | undefined): Promise<SetupAgentsResult> {
     try {
-      const { run, selectedId, projects, worktrees, statuses } = await readOrca()
+      const { run, server: selectedOn, selectedId, projects, worktrees, statuses } = await readOrca()
       const selected = findWorktree(worktrees, selectedId)
       if (!selected) return { kind: 'error', message: NO_ACTIVE_WORKTREE }
+      if (selectedOn?.id !== server) return { kind: 'error', message: SELECTED_ELSEWHERE }
       const project = projects.find((candidate) => candidate.id === selected.projectId)
       // Settings that can't be read leave out the task worktrees: their cards then offer no agent.
       const settings = project ? await readProjectSettings(project.id).catch(() => null) : null
@@ -201,10 +310,11 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     return models ? { agents, models } : { agents }
   }
 
-  /** The models of the agent `agent` in the project host setup `setup`, read on the first worktree
-   *  Orca lists in it, as `agents.load` reads each setup once. A failure is data. */
-  async function loadModels(agent: string, setup: string): Promise<ModelsResult> {
-    const run = runOn(THIS_MACHINE)
+  /** The models of the agent `agent` in the project host setup `setup` of the machine `server`, read
+   *  on the first worktree Orca lists in it, as `agents.load` reads each setup once. A failure is
+   *  data. */
+  async function loadModels(agent: string, setup: string, server: string | null): Promise<ModelsResult> {
+    const run = runOn(server)
     try {
       const worktree = parseWorktrees(await run('orca', WORKTREE_LIST_ARGS)).find((candidate) => setupOf(candidate) === setup)
       if (!worktree) return { kind: 'error', message: NO_SETUP_WORKTREE }
@@ -232,6 +342,8 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       return { project, run: state.run, state, warning: null, orcaError: null }
     } catch (error) {
       if (!lastActive) throw error
+      // A server that didn't answer says the selection is there: a project of another machine isn't it.
+      if (error instanceof ServerError && error.server !== lastActive.project.server?.id) throw error
       const message = messageOf(error)
       return { ...lastActive, state: null, warning: `Using the last known project (${lastActive.project.name}). ${message}`, orcaError: message }
     }
@@ -267,7 +379,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
         queryCount: queryCount(settings, providerId, global, filter.id),
         worktrees: state ? findTaskWorktrees(tracker, project.id, state.worktrees, state.statuses) : null,
         worktreesError: state ? null : active.orcaError,
-        starting: startsUnderWay(project.id),
+        starting: startsUnderWay(onMachine(project)),
         warning: active.warning
       }
     } catch (error) {
@@ -276,9 +388,9 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     }
   }
 
-  async function loadWorktrees(projectId: string): Promise<WorktreesResult> {
+  async function loadWorktrees({ projectId, server }: ProjectOnMachine): Promise<WorktreesResult> {
     try {
-      const state = await readOrca()
+      const state = await readMachine(server ?? THIS_MACHINE)
       const project = state.projects.find((candidate) => candidate.id === projectId)
       if (!project) return { kind: 'error', message: `Orca has no project "${projectId}".` }
       const providerId = projectProvider(await readProjectSettings(projectId), project)
@@ -290,14 +402,15 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   }
 
   /** Keys of the project's tasks whose `worktree create` runs. A restarted worker knows none. */
-  function startsUnderWay(projectId: string): string[] {
-    return [...creating.values()].filter((start) => start.projectId === projectId).map((start) => start.taskKey)
+  function startsUnderWay(project: ProjectOnMachine): string[] {
+    return [...creating.values()].filter((start) => machineKey(start) === machineKey(project)).map((start) => start.taskKey)
   }
 
   /** Runs the quick checks and answers with their failure, or starts the create and answers that
    *  it is under way without waiting for it. */
   function startTask(launch: LaunchRequest): Promise<StartResult> {
-    const id = `${launch.projectId}\n${launch.task.key}`
+    if (launch.server !== undefined) return Promise.resolve({ ok: false, message: NO_LAUNCH_ON_SERVER })
+    const id = taskOnMachine(launch, launch.task.key)
     if (creating.has(id)) return Promise.resolve({ ok: true, underWay: true })
     const running = checking.get(id)
     if (running) return running
@@ -308,7 +421,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
 
   async function checkAndCreate(id: string, { projectId, task, templateId, agent: choice }: LaunchRequest): Promise<StartResult> {
     try {
-      const { run, selectedId, projects, worktrees } = await readOrca()
+      const { run, selectedId, projects, worktrees } = await readThisMachine()
       const project = projects.find((candidate) => candidate.id === projectId)
       if (!project) return { ok: false, message: `Orca has no project "${projectId}".` }
       // Already started, maybe by a Start that timed out but that Orca finished.
@@ -398,7 +511,8 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   /** Runs a Run here of the task, or joins the one of the same task still running, so two presses
    *  launch one agent. */
   function runHere(launch: RunHereRequest): Promise<ActionResult> {
-    const id = `${launch.projectId}\n${launch.task.key}`
+    if (launch.server !== undefined) return Promise.resolve({ ok: false, message: NO_LAUNCH_ON_SERVER })
+    const id = taskOnMachine(launch, launch.task.key)
     const running = runningHere.get(id)
     if (running) return running
     const ran = checkAndLaunch(id, launch).finally(() => runningHere.delete(id))
@@ -414,7 +528,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       // The task is about to have a task worktree. The other way round needs no check: a Run here
       // creates nothing a Start would collide with.
       if (creating.has(id) || checking.has(id)) return { ok: false, message: `${task.key} is being started. Wait for its worktree.` }
-      const [state, stored] = await Promise.all([readOrca(), readStoredSettings()])
+      const [state, stored] = await Promise.all([readThisMachine(), readStoredSettings()])
       const { run } = state
       const where = runHereDestination({ projectId, task, taskWorktreeId, ...state })
       if (!where.ok) return where
@@ -452,13 +566,14 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     }
   }
 
-  /** The selected worktree's project id and project host setup, for the panel to poll: only the two
-   *  Orca queries that tell them, since the panel asks every few seconds. */
+  /** The selected worktree's project id, project host setup and paired server, for the panel to poll:
+   *  only the two Orca queries that tell them here, and one more on a paired server, since the panel
+   *  asks every few seconds. */
   async function activeProjectId(): Promise<ActiveProjectResult> {
     try {
-      const { selectedId, worktrees } = await readSelection()
+      const { selectedId, worktrees, server } = await readSelection()
       const selected = findWorktree(worktrees, selectedId)
-      return { projectId: selected?.projectId ?? null, setup: selected ? setupOf(selected) : null }
+      return { projectId: selected?.projectId ?? null, setup: selected ? setupOf(selected) : null, ...(server ? { server: server.id } : {}) }
     } catch (error) {
       return { kind: 'error', message: messageOf(error) }
     }
@@ -531,15 +646,15 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   }
 
   orca.panels.handle('tasks.load', ({ filterId, cursor, query }) => loadTasks({ filterId, cursor, query }))
-  orca.panels.handle('worktrees.load', ({ projectId }) => loadWorktrees(projectId))
+  orca.panels.handle('worktrees.load', (project) => loadWorktrees(project))
   orca.panels.handle('project.active', () => activeProjectId())
   orca.panels.handle('jira.sites', () => jiraSites())
   orca.panels.handle('linear.choices', ({ workspaceId, team }) => linearChoices(workspaceId, team))
-  orca.panels.handle('agents.load', () => loadAgents())
-  orca.panels.handle('models.load', ({ agent, setup }) => loadModels(agent, setup))
+  orca.panels.handle('agents.load', ({ server }) => loadAgents(server))
+  orca.panels.handle('models.load', ({ agent, setup, server }) => loadModels(agent, setup, server ?? THIS_MACHINE))
   orca.panels.handle('task.start', startTask)
   orca.panels.handle('task.runHere', runHere)
-  orca.panels.handle('starts.load', ({ projectId }) => ({ starting: startsUnderWay(projectId) }))
+  orca.panels.handle('starts.load', (project) => ({ starting: startsUnderWay(project) }))
   orca.panels.handle('worktree.open', ({ worktreeId }) => openWorktree(worktreeId))
   orca.panels.handle('about.load', () => loadAbout())
 }
