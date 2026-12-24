@@ -7755,7 +7755,7 @@ test("a started task's card on a server shows its worktree's name as text, with 
   assert.equal(local.view.find({ type: 'IconButton', label: 'Where studio-42 is' }), null)
 })
 
-test("a Run here on a server's project asks for it on that server, in the worktree its card shows or in the selected one, and nothing says it is off", async () => {
+test("a Run here on a server's project asks for it on that server, in the worktree its card shows or in the selected one", async () => {
   const asked: unknown[] = []
   const { view } = await showWith({
     'tasks.load': ready([task('#42'), task('#7')], { project: webOnStudio, worktrees: studio42 }),
@@ -7770,7 +7770,6 @@ test("a Run here on a server's project asks for it on that server, in the worktr
   assertProps(view.find({ type: 'IconButton', label: 'Run #42 here' })!, { disabled: false, tooltip: 'Run in studio-42' })
   assertProps(view.find({ type: 'IconButton', label: 'Run #7 here' })!, { disabled: false, tooltip: 'Run here, in the selected worktree' })
   assertProps(view.find({ type: 'IconButton', label: 'Start #7' })!, { disabled: false, tooltip: 'Start in a new worktree' })
-  assert.equal(view.find({ type: 'Text', text: "Kickoff can't run tasks here on a paired server yet." }), null)
   // The agents are the server's, in the setup its next launch would use.
   assert.equal(view.find({ type: 'Collapsible', testId: 'summary:#7' })?.label, 'Orca default (Codex)')
 

@@ -3045,3 +3045,15 @@ test("a Run here on a server is refused while the task's Start runs there, not w
     assert.equal(launches(calls).length, launched)
   }
 })
+
+test("a Run here on a server with an agent the server doesn't have launches nothing, and says why as on this machine", async () => {
+  // This machine's Orca has Claude; studio's has none but Codex.
+  const codexOnly = wrap({ agents: [{ id: 'codex', name: 'Codex', default: true }] })
+  const servers = { [STUDIO.id]: { ...STUDIO_RUNS, 'orca agent installed': codexOnly } }
+  const { worker, calls } = await start({ ...pairedWith(STUDIO), 'orca agent launch': LAUNCHED }, { servers, storage: shipWith('claude'), focused: () => 's1::/srv/web' })
+  assert.deepEqual(await worker.request('task.runHere', runWeb7OnStudio), {
+    ok: false,
+    message: "claude isn't available in Orca: choose another agent on the task's card or in the prompt template."
+  })
+  assert.equal(launches(calls).length, 0)
+})

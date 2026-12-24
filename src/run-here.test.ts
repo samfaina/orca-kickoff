@@ -92,6 +92,19 @@ test('a card that showed the task as not started refuses when none is selected, 
   }
 })
 
+test('with the selected worktree on another machine, a task not started refuses, and a started one runs here in its task worktree', () => {
+  const worktrees = [main, task42]
+  const elsewhere = { projectId: web.id, task: issue42, projects: [web], statuses: ps(worktrees, null), selectedId: null, selectedElsewhere: true }
+  assert.deepEqual(runHereDestination({ ...elsewhere, worktrees: [main], taskWorktreeId: null }), {
+    ok: false,
+    message: "The worktree selected in Orca isn't one of web on the machine this list is from. Select a worktree of web there to run #42 here."
+  })
+  assert.deepEqual(runHereDestination({ ...elsewhere, worktrees, taskWorktreeId: task42.id }), {
+    ok: true,
+    destination: { project: web, worktreeId: task42.id, branch: 'main' }
+  })
+})
+
 test('a project Orca no longer has refuses either way', () => {
   for (const taskWorktreeId of [null, task42.id]) {
     const worktrees = [main, task42]

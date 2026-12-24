@@ -265,7 +265,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   }
 
   /** What a launch on the machine `server` reads, whatever is selected in Orca: its projects and
-   *  worktrees, and the selected worktree. `selectedId` is null while that one is on another machine,
+   *  worktrees, and the selected worktree. `selectedId` is null while that one isn't on that machine,
    *  and `selectedElsewhere` then tells it from none selected. No other paired server is asked, so
    *  one that is off holds no launch up. */
   async function readForLaunch(server: string | null): Promise<MachineState & { selectedId: string | null; selectedElsewhere: boolean }> {

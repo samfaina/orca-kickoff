@@ -16,7 +16,8 @@ export type RunHereWhere = {
   statuses: OrcaWorktreeStatus[]
   /** The id of the worktree selected in Orca, null when none is on the machine of the launch. */
   selectedId: string | null
-  /** Whether the worktree selected in Orca is on another machine than the launch's. */
+  /** Whether something is selected in Orca that the machine of the launch doesn't list as selected,
+   *  such as a worktree on another machine; `selectedId` is then null. */
   selectedElsewhere: boolean
 }
 
