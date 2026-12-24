@@ -145,17 +145,17 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   /** The project of the last successful lookup and `run` bound to its machine, used when Orca can't
    *  answer. */
   let lastActive: { project: ProjectRef; run: RunCli } | null = null
-  /** Starts running their quick checks, by project and task, so a second Start joins the first. */
+  /** Starts running their quick checks, by `taskOnMachine`, so a second Start joins the first. */
   const checking = new Map<string, Promise<StartResult>>()
-  /** Starts whose `worktree create` runs, by project and task. */
+  /** Starts whose `worktree create` runs, by `taskOnMachine`. */
   const creating = new Map<string, ProjectOnMachine & { taskKey: string }>()
-  /** When the last Start of a task timed out, by project and task. */
+  /** When the last Start of a task timed out, by `taskOnMachine`. */
   const timedOutAt = new Map<string, number>()
-  /** Run heres still running, by project and task, so a second one joins the first. */
+  /** Run heres still running, by `taskOnMachine`, so a second one joins the first. */
   const runningHere = new Map<string, Promise<ActionResult>>()
 
   /** The runner bound to the machine `server`. Every command goes through one, or through the `run`
-   *  of a Selection: nothing else uses `runCli`. */
+   *  of a Selection or a MachineState: nothing else uses `runCli`. */
   const runOn = (server: string | null): RunCli => runOnMachine(runCli, server)
 
   /** The paired server each focused worktree was found on, by the worktree's id. */
@@ -192,12 +192,12 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       }
       foundOn.delete(id)
     }
-    // An Orca without the command has no paired servers.
-    const servers = await runOn(THIS_MACHINE)('orca', ENVIRONMENT_LIST_ARGS).then(parsePairedServers).catch(() => [])
-    const asked = servers.map((server) => findOn(server, id))
+    const asked = (await pairedServers()).map((server) => findOn(server, id))
     try {
       // The first that has it, so a server that is off holds nothing up.
-      return await Promise.any(asked.map(async (answer) => (await answer) ?? Promise.reject(new Error('not there'))))
+      const found = await Promise.any(asked.map(async (answer) => (await answer) ?? Promise.reject(new Error('not there'))))
+      foundOn.set(id, found.server)
+      return found
     } catch {
       const failure = (await Promise.allSettled(asked)).find((answer) => answer.status === 'rejected')
       if (failure) throw failure.reason
@@ -209,22 +209,33 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   async function findOn(server: PairedServer, id: string): Promise<ServerSelection | null> {
     const run = runOn(server.id)
     const worktrees = await answerOf(server, run('orca', WORKTREE_LIST_ARGS).then(parseWorktrees))
-    if (!findWorktree(worktrees, id)) return null
-    foundOn.set(id, server)
-    return { server, run, selectedId: id, worktrees }
+    return findWorktree(worktrees, id) ? { server, run, selectedId: id, worktrees } : null
   }
 
   /** The projects and worktrees of the machine the selected worktree is on. This machine is always
-   *  asked for its projects: asking at once keeps a project here as fast as it can be. */
+   *  asked for its projects, at once, which keeps a project here as fast as it can be; the answer,
+   *  a failure too, counts only when the selection is here. A server is read with the name Orca
+   *  gives it now, since the one remembered may be older. */
   async function readOrca(): Promise<OrcaState> {
-    const [localProjects, selection] = await Promise.all([runOn(THIS_MACHINE)('orca', PROJECT_LIST_ARGS), readSelection()])
-    const { server, run } = selection
-    if (server === null) return { ...selection, projects: parseProjects(localProjects) }
-    const [projects, statuses] = await answerOf(
-      server,
-      Promise.all([run('orca', PROJECT_LIST_ARGS).then((stdout) => parseProjects(stdout, server)), run('orca', WORKTREE_PS_ARGS).then(parseWorktreePs)])
-    )
-    return { ...selection, projects, statuses }
+    const localProjects = runOn(THIS_MACHINE)('orca', PROJECT_LIST_ARGS)
+    // Awaited below only when the selection is here: its failure is never left unhandled.
+    localProjects.catch(() => {})
+    const selection = await readSelection()
+    if (selection.server === null) return { ...selection, projects: parseProjects(await localProjects) }
+    const { server: found, run } = selection
+    const read = Promise.all([run('orca', PROJECT_LIST_ARGS), run('orca', WORKTREE_PS_ARGS), pairedServers()]).then(([projects, ps, servers]) => {
+      const server = servers.find(({ id }) => id === found.id) ?? found
+      return { server, projects: parseProjects(projects, server), statuses: parseWorktreePs(ps) }
+    })
+    return { ...selection, ...(await answerOf(found, read)) }
+  }
+
+  /** The servers this machine is paired with. An Orca that can't list them, such as one without the
+   *  command, counts as having none. */
+  function pairedServers(): Promise<PairedServer[]> {
+    return runOn(THIS_MACHINE)('orca', ENVIRONMENT_LIST_ARGS)
+      .then(parsePairedServers)
+      .catch(() => [])
   }
 
   /** `answer`, read from the paired server `server`, with any failure as a `ServerError`. */
@@ -236,7 +247,8 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     }
   }
 
-  /** The projects and worktrees of the machine `server`, whatever is selected in Orca. */
+  /** The projects and worktrees of the machine `server`, whatever is selected in Orca. The projects
+   *  don't name the server: the caller knows which machine it asked. */
   async function readMachine(server: string | null): Promise<MachineState> {
     const run = runOn(server)
     const [projects, worktrees, ps] = await Promise.all([run('orca', PROJECT_LIST_ARGS), run('orca', WORKTREE_LIST_ARGS), run('orca', WORKTREE_PS_ARGS)])

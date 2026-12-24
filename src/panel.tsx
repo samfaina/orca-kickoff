@@ -398,11 +398,11 @@ let workspacesTimer: ReturnType<typeof setTimeout> | null = null
 /** The error of each task's last Start or Run here, or of opening its worktree, by `cardKey`. */
 const taskErrors = atom<Record<string, string>>({})
 
-/** The template chosen on each card, by project and task key, while the panel is open. Never
+/** The template chosen on each card, by `cardKey`, while the panel is open. Never
  *  stored; a card whose template no longer exists shows the default template again. */
 const cardTemplates = atom<Record<string, string>>({})
 
-/** The agent choice made on each card, its agent, model and effort, by project and task key, while
+/** The agent choice made on each card, its agent, model and effort, by `cardKey`, while
  *  the panel is open, with the template it was made on. Never stored; it counts only while the
  *  card's template is that one, however that template changes, and a card that no longer offers its
  *  agent shows its template's agent choice again. */
@@ -418,11 +418,11 @@ type ShownModels = ModelsResult | 'loading' | null
 /** The models listed in `models`, or null when they aren't read, can't be, or the agent takes none. */
 const listedModels = (models: ShownModels) => (models !== null && models !== 'loading' && models.kind === 'ready' ? models.models : null)
 
-/** The cards whose summary of their agent choice is open, by project and task key, while the panel
+/** The cards whose summary of their agent choice is open, by `cardKey`, while the panel
  *  is open. Never stored: every card starts closed. */
 const openSummaries = atom<Record<string, true>>({})
 
-/** Cards whose Run here hasn't answered yet, by project and task key. */
+/** Cards whose Run here hasn't answered yet, by `cardKey`. */
 const runningHere = atom<Record<string, true>>({})
 /** The Run here of each card in `runningHere`, so a second press joins it. */
 const hereRuns = new Map<string, Promise<void>>()
@@ -434,8 +434,8 @@ const variablesOpen = atom(false)
  *  open. */
 const filtersOpen = atom(true)
 
-/** The key of a task's card in `cardTemplates`, `cardChoices` and `openSummaries`: the copies of a
- *  project on two machines have cards of their own. */
+/** The key of a task's card, in everything the panel keeps by card, such as `cardTemplates`,
+ *  `taskErrors` and `requested`: the copies of a project on two machines have cards of their own. */
 const cardKey = taskOnMachine
 
 /** Whether both are the same project on the same machine. */
@@ -1630,7 +1630,7 @@ async function searchTracker(query: string, reason: 'poll' | 'other' = 'other'):
   if (reason !== 'poll') lastPolledProject = undefined
   const current = read(list)
   if (current?.kind !== 'ready') return
-  if (answer.kind === 'error' && (answer.project === null || isSameProject(onMachine(answer.project), onMachine(current.project)))) {
+  if (answer.kind === 'error' && isErrorOf(answer, current)) {
     set(trackerSearch, { query, kind: 'error', message: answer.message })
     set(loading, false)
     return
@@ -1683,6 +1683,10 @@ async function askTasks(
     return { answer: { kind: 'error', project: null, message }, askedAt, worktreesAskedAt, savedTrackerSettings: version }
   }
 }
+
+/** Whether `answer` is a failure to list more of `shown`: one that names no project, or its own. */
+const isErrorOf = (answer: Extract<TaskList, { kind: 'error' }>, shown: ReadyTaskList) =>
+  answer.project === null || isSameProject(onMachine(answer.project), onMachine(shown.project))
 
 /** Whether `answer` is a page of the same list as `shown`: of the same project on the same machine,
  *  tracker and filter. */
@@ -1744,7 +1748,7 @@ async function loadMore(): Promise<void> {
   const shown = read(list)
   if (mine !== generation || shown?.kind !== 'ready') return
   set(loadingMore, false)
-  if (answer.kind === 'error') {
+  if (answer.kind === 'error' && isErrorOf(answer, shown)) {
     set(moreError, answer.message)
     return
   }

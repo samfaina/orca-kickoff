@@ -48,8 +48,9 @@ export type ProjectRef = {
 }
 
 /** What tells a project apart from its copy on another machine: its id and the id of the paired
- *  server it is on, absent on this machine. Every request about a project carries it, so an answer or
- *  a launch never goes to another machine when the selection changes meanwhile. */
+ *  server it is on, absent on this machine. A request about the project listed carries it, so an
+ *  answer or a launch never goes to another machine when the selection changes meanwhile. `tasks.load`
+ *  asks for the project selected now, so its answer names it instead. */
 export type ProjectOnMachine = { projectId: string; server?: string }
 
 export function onMachine({ id, server }: ProjectRef): ProjectOnMachine {

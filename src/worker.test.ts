@@ -2714,3 +2714,37 @@ test("a Start of this machine's project runs on this machine, and marks nothing 
   await until(() => worker.posts.length > 0)
   assert.deepEqual(worker.posts.map((post) => post.payload), [{ projectId: 'github:acme/web', taskKey: '#7', ok: true }])
 })
+
+test("a server's project is listed though this machine's project list fails, never this machine's last known one", async () => {
+  const { worker, answer } = await start({ ...ORCA_OK, 'gh issue list': GH_ISSUES }, { focused: () => 's1::/srv/web' })
+  assert.equal((await worker.request('tasks.load', {})).kind, 'ready')
+  answer({ ...pairedWith(STUDIO), 'orca project list': new CliError("orca didn't answer in time.", true) }, { [STUDIO.id]: STUDIO_ORCA })
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  assert.deepEqual([list.project.server, list.warning], [STUDIO, null])
+})
+
+test('a server renamed in Orca shows its new name on the next load', async () => {
+  const { worker, answer } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  assert.equal((await worker.request('tasks.load', {})).kind, 'ready')
+  answer(pairedWith({ id: STUDIO.id, name: 'studio' }))
+  const list = await worker.request('tasks.load', {})
+  assert.ok(list.kind === 'ready')
+  assert.deepEqual(list.project.server, { id: STUDIO.id, name: 'studio' })
+})
+
+test('the same server paired twice, so two have the selected worktree, gives the same one on every check', async () => {
+  let answerAttic = (_stdout: string) => {}
+  let asked = 0
+  // Only the first check waits for the test, so a check that asks it again fails instead of hanging.
+  const slow = {
+    ...STUDIO_ORCA,
+    'orca worktree list': () => (asked++ === 0 ? new Promise<string>((resolve) => (answerAttic = resolve)) : STUDIO_ORCA['orca worktree list'])
+  }
+  const { worker } = await start(pairedWith(ATTIC, STUDIO), { servers: { [ATTIC.id]: slow, [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  const active = { projectId: 'github:acme/web', setup: 'setup-studio', server: STUDIO.id }
+  assert.deepEqual(await worker.request('project.active', {}), active)
+  answerAttic(STUDIO_ORCA['orca worktree list'])
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.deepEqual(await worker.request('project.active', {}), active)
+})

@@ -7929,3 +7929,17 @@ test('a page or a tracker search answered for the copy of the project on another
     await view.unmount()
   }
 })
+
+test('a Load more that fails for the copy of the project on another machine loads the list again, without that error', async () => {
+  let project: ProjectRef = web
+  const { view } = await showWith({
+    'tasks.load': ({ cursor }) =>
+      cursor === undefined
+        ? ready([task(project.server ? '#9' : '#1')], { project, nextCursor: project.server ? null : 'cursor-2' })
+        : { kind: 'error', project, message: 'gh failed there.' }
+  })
+  project = webOnStudio
+  await view.press({ type: 'Button', text: /· Load more$/ })
+  assert.equal(view.find({ type: 'Text', text: /gh failed there/ }), null)
+  assert.deepEqual(keysShown(view, ['#1', '#9']), ['#9'])
+})
