@@ -140,12 +140,16 @@ _Avoid_: Installed agent (that includes the turned-off ones), configured agent
 One place a project is set up in Orca: a checkout of it at a path on a host, with its own main worktree. A project can have several, also on one host, such as a Windows checkout and a clone in a WSL distro, and each can have different available agents. Every worktree belongs to one.
 _Avoid_: Host (several setups can share one), checkout, repo
 
+**Paired server**:
+Another machine's Orca that this machine's Orca is connected to, so that its projects and worktrees appear in this Orca's sidebar while their files and agents stay on that machine.
+_Avoid_: Remote host, SSH host (its worktrees belong to this machine's Orca), environment (the Orca CLI's word for it)
+
 **Project settings**:
 What Kickoff keeps for one project: its tracker and how the provider reads it (such as the Jira site, or the Linear workspace when Orca is connected to more than one), its Jira project key, its Linear team key, its own filters, its own prompt templates with the default template, and whether it uses its own branch settings or the global ones, with its own when it has them. Global filters, prompt templates and branch settings are not part of any one project's settings.
 _Avoid_: Settings, Kickoff settings, plugin settings, config
 
 **Active project**:
-The project of the worktree currently selected in Orca's sidebar.
+The project of the worktree currently selected in Orca's sidebar, on this machine or on a paired server.
 _Avoid_: Current repo, selected workspace
 
 **Login**:
