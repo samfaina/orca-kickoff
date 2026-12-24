@@ -57,6 +57,14 @@ export function createRunCli(environment: CliEnvironment, exec: Exec): RunCli {
   }
 }
 
+/** `run` bound to one machine (ADR-0006): the paired server with the id `server`, whose Orca then
+ *  answers every `orca` command, or this machine when it is null, which changes no command. `gh`
+ *  and `twg` always run on this machine, with its logins. */
+export function runOnMachine(run: RunCli, server: string | null): RunCli {
+  if (server === null) return run
+  return (tool, args, options) => run(tool, tool === 'orca' ? [...args, '--environment', server] : args, options)
+}
+
 /** null when the executable doesn't exist, so the next candidate is tried. */
 function describeExecError(error: unknown): CliFailure | null {
   const fields = isRecord(error) ? error : {}

@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { CliError, childProcessSetup, cliCandidates, cliFailureMessage, createRunCli, jsonErrorCode, stderrReason, type Exec } from './cli'
+import { CliError, childProcessSetup, cliCandidates, cliFailureMessage, createRunCli, jsonErrorCode, runOnMachine, stderrReason, type Exec, type RunCli } from './cli'
 
 const windows = (env: Record<string, string>) => ({ platform: 'win32', env, home: 'C:\\Users\\ana' })
 
@@ -290,4 +290,25 @@ test("a failed run carries the code of the tool's JSON error, and any other fail
   assert.equal(jsonErrorCode(JSON.stringify({ ok: false, error: { message: 'no code' } })), null)
   assert.equal(jsonErrorCode(JSON.stringify({ ok: true, error: { code: 'X' } })), null)
   assert.equal(jsonErrorCode('not json'), null)
+})
+
+test("a run bound to a paired server adds --environment to orca commands and leaves gh and twg as they are, and one bound to this machine changes none", async () => {
+  const calls: unknown[] = []
+  const run: RunCli = async (tool, args, options) => {
+    calls.push([tool, args, options])
+    return `${tool} answered`
+  }
+  const list = ['worktree', 'list', '--json']
+  const onServer = runOnMachine(run, 'env-studio')
+  assert.equal(await onServer('orca', list, { timeoutMs: 1000 }), 'orca answered')
+  await onServer('gh', ['issue', 'list'], { timeoutMs: 2000 })
+  await onServer('twg', ['jira', 'search'])
+  await runOnMachine(run, null)('orca', list)
+  assert.deepEqual(calls, [
+    ['orca', ['worktree', 'list', '--json', '--environment', 'env-studio'], { timeoutMs: 1000 }],
+    ['gh', ['issue', 'list'], { timeoutMs: 2000 }],
+    ['twg', ['jira', 'search'], undefined],
+    ['orca', ['worktree', 'list', '--json'], undefined]
+  ])
+  assert.deepEqual(list, ['worktree', 'list', '--json'])
 })

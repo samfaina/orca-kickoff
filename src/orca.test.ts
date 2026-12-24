@@ -75,7 +75,7 @@ const ps = (activeId: string | null) =>
 test('the active project is the project of the active worktree', () => {
   const projects = parseProjects(projectList)
   const worktrees = parseWorktrees(worktreeList)
-  assert.deepEqual(findActiveProject(projects, worktrees, parseWorktreePs(ps('repo-3::C:/src/notes'))), {
+  assert.deepEqual(findActiveProject(projects, worktrees, 'repo-3::C:/src/notes'), {
     id: 'repo:repo-3',
     name: 'notes',
     repo: null
@@ -85,7 +85,7 @@ test('the active project is the project of the active worktree', () => {
 test('with no active worktree there is no active project', () => {
   const projects = parseProjects(projectList)
   const worktrees = parseWorktrees(worktreeList)
-  assert.equal(findActiveProject(projects, worktrees, parseWorktreePs(ps(null))), null)
+  assert.equal(findActiveProject(projects, worktrees, null), null)
 })
 
 test('the active worktree is the worktree ps row marked active, by its id, and none when no row is', () => {
