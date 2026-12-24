@@ -138,8 +138,8 @@ import {
 
 /** Orca queries and the tracker can take up to about 65 s together. */
 const LOAD_TIMEOUT_MS = 90_000
-/** `task.start` answers after its quick checks: two Orca queries run together, then `orca agent
- *  installed`, at most 20 s each in a row. The create goes on in the worker, which posts
+/** `task.start` answers after its quick checks: the Orca queries for the projects and worktrees, run
+ *  together, then `orca agent installed` with `orca agent models`, at most 20 s each in a row. The create goes on in the worker, which posts
  *  `start.ended` when it ends. */
 const START_TIMEOUT_MS = 60_000
 /** `task.runHere` waits for four Orca queries, run together, then the launch, which Orca answers

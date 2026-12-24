@@ -2716,7 +2716,7 @@ test("a Start of a server's project creates the linked worktree there, in the se
     ]
   ])
   assert.deepEqual(agentChecks(calls), [['agent', 'installed', '--worktree', 'id:s1::/srv/web', '--json', '--environment', STUDIO.id]])
-  // No command shows a terminal or a worktree: that would move the server's own window.
+  // No command shows a terminal or a worktree: that could move the server's own window.
   assert.deepEqual(
     commandsRun(calls).filter((command) => command.includes('@')),
     ['orca project list', 'orca worktree list', 'orca worktree ps', 'orca agent installed', 'orca agent models', 'orca worktree create'].map((command) => `${command} @${STUDIO.id}`)
@@ -2856,6 +2856,31 @@ test("a Start that timed out on one machine is guarded for five minutes there, a
     assert.deepEqual(await worker.request('task.start', first), { ok: true, underWay: true })
     assert.equal(creates(calls).length, 3)
   }
+})
+
+test("a Start whose connection to the server is lost during the create is guarded as one that timed out, while on this machine it can be tried again at once", async () => {
+  const message = 'orca failed: Orca could not confirm the launch outcome; the agent may already be running and the prompt may already be submitted.'
+  const lost = { 'orca worktree create': new CliError(message, false, 'agent_session_operation_unknown') }
+  const servers = { [STUDIO.id]: { ...STUDIO_ORCA, ...lost } }
+  const { worker, calls } = await start({ ...pairedWith(STUDIO), ...lost }, { servers, focused: () => 's1::/srv/web' })
+  assert.deepEqual(await worker.request('task.start', startWeb7OnStudio), { ok: true, underWay: true })
+  assert.deepEqual(await nthEnd(worker), {
+    projectId: 'github:acme/web',
+    server: STUDIO.id,
+    taskKey: '#7',
+    ok: false,
+    message: `${message} Wait a few minutes and reload the tasks before starting #7 again.`
+  })
+  const waiting = await worker.request('task.start', startWeb7OnStudio)
+  assert.ok(!waiting.ok)
+  assert.match(waiting.message, /less than five minutes ago/)
+  assert.equal(creates(calls.splice(0)).length, 1)
+
+  const web7 = { ...startWeb42, task: issue7 }
+  assert.deepEqual(await worker.request('task.start', web7), { ok: true, underWay: true })
+  assert.deepEqual(await nthEnd(worker, 2), { projectId: 'github:acme/web', taskKey: '#7', ok: false, message })
+  assert.deepEqual(await worker.request('task.start', web7), { ok: true, underWay: true })
+  assert.equal(creates(calls).length, 2)
 })
 
 test("a Start of this machine's project runs on this machine, and marks nothing on the server's copy, when the selection has moved to it", async () => {
