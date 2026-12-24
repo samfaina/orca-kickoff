@@ -41,7 +41,7 @@ const ps = (worktrees: OrcaWorktree[], active: string | null, branches: Record<s
   worktrees.map((row) => ({ worktreeId: row.id, isActive: row.id === active, branch: branches[row.id] ?? 'main', agent: null }))
 
 const where = (worktrees: OrcaWorktree[], statuses: OrcaWorktreeStatus[], taskWorktreeId: string | null) =>
-  runHereDestination({ projectId: web.id, task: issue42, taskWorktreeId, projects: [web, notes], worktrees, statuses, selectedId: findActiveWorktreeId(statuses) })
+  runHereDestination({ projectId: web.id, task: issue42, taskWorktreeId, projects: [web, notes], worktrees, statuses, selectedId: findActiveWorktreeId(statuses), selectedElsewhere: false })
 
 test('a started task runs here in the task worktree its card showed, with its branch, whichever worktree is selected', () => {
   const worktrees = [main, spike, task42, notesMain]
@@ -95,7 +95,7 @@ test('a card that showed the task as not started refuses when none is selected, 
 test('a project Orca no longer has refuses either way', () => {
   for (const taskWorktreeId of [null, task42.id]) {
     const worktrees = [main, task42]
-    assert.deepEqual(runHereDestination({ projectId: 'github:acme/gone', task: issue42, taskWorktreeId, projects: [web], worktrees, statuses: ps(worktrees, main.id), selectedId: main.id }), {
+    assert.deepEqual(runHereDestination({ projectId: 'github:acme/gone', task: issue42, taskWorktreeId, projects: [web], worktrees, statuses: ps(worktrees, main.id), selectedId: main.id, selectedElsewhere: false }), {
       ok: false,
       message: 'Orca has no project "github:acme/gone".'
     })

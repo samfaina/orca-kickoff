@@ -414,7 +414,7 @@ export default defineCheck({
     )
   },
   // The project of a paired server whose name is its address: the pill beside the project's name,
-  // #42 started there, with its worktree's name as text, and every Run here off.
+  // and #42 started there, with its worktree's name as text.
   'paired-server': {
     requests: answers(
       ready({ ...web, server: { id: 'env-studio', name: 'studio.example.com:6768' } }, 'github', githubTasks.slice(0, 3), {

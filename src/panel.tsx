@@ -75,7 +75,6 @@ import {
   linearTeamKey,
   listedFilter,
   machineKey,
-  NO_RUN_HERE_ON_SERVER,
   onMachine,
   ORCA_DEFAULT,
   orcaDefaultAgent,
@@ -3155,12 +3154,6 @@ function ReadyList({ list }: { list: ReadyTaskList }) {
           <Text>{`Couldn't read Orca's worktrees, so Start and Run here are off. ${list.worktreesError ?? ''}`.trim()}</Text>
         </Callout>
       ) : null}
-      {/* Orca shows no tooltip on a button that is off, so the reason is written out too. */}
-      {list.project.server ? (
-        <Text size="sm" muted>
-          {NO_RUN_HERE_ON_SERVER}
-        </Text>
-      ) : null}
       <FiltersSection projectId={list.project.id} words={query}>
         <Stack gap="xs">
           <Input
@@ -3330,7 +3323,7 @@ function assigneeLine(task: Task): string | null {
  *  in the selected one. A started task's card, one with a task worktree, draws its border in the
  *  theme's accent; the worktree's row still says it is started, so the colour replaces nothing. On a
  *  paired server the worktree's name is no link, since Orca can't bring that worktree to the front
- *  here, and Run here is off. */
+ *  here. */
 function TaskCard({ task, project, worktrees }: { task: Task; project: ProjectOnMachine; worktrees: Record<string, TaskWorktree> | null }) {
   const onServer = project.server !== undefined
   // Every GitHub task is open, so its status says nothing.
@@ -3398,8 +3391,8 @@ function TaskCard({ task, project, worktrees }: { task: Task; project: ProjectOn
               icon="terminal"
               variant="outline"
               label={`Run ${task.key} here`}
-              tooltip={onServer ? NO_RUN_HERE_ON_SERVER : worktree ? `Run in ${worktree.name}` : 'Run here, in the selected worktree'}
-              disabled={worktrees === null || onServer}
+              tooltip={worktree ? `Run in ${worktree.name}` : 'Run here, in the selected worktree'}
+              disabled={worktrees === null}
               onPress={() => void runTaskHere(task, worktree)}
             />
           </Box>

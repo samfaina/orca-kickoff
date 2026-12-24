@@ -68,9 +68,6 @@ export function taskOnMachine(project: ProjectOnMachine, taskKey: string): strin
   return `${machineKey(project)}\n${taskKey}`
 }
 
-/** Why Run here is off for a project on a paired server. */
-export const NO_RUN_HERE_ON_SERVER = "Kickoff can't run tasks here on a paired server yet."
-
 /** Each provider's configuration, kept separately so switching provider and back loses nothing:
  *  how it reads the tracker. What it lists is a filter, which belongs to the tracker. */
 export type ProviderConfigs = {
@@ -743,8 +740,9 @@ declare module 'orca' {
     'models.load': { input: { agent: string; setup: string; server?: string }; output: ModelsResult }
     'task.start': { input: LaunchRequest; output: StartResult }
     /** A Run here: a new agent in the task's task worktree, or, for a task that has not been
-     *  started, in the worktree selected in Orca, with the template's prompt for the task, and no
-     *  worktree created. It answers once Orca reports the launch. */
+     *  started, in the worktree selected in Orca, on the machine the request names, with the
+     *  template's prompt for the task, and no worktree created. It answers once Orca reports the
+     *  launch. */
     'task.runHere': { input: RunHereRequest; output: ActionResult }
     'starts.load': { input: ProjectOnMachine; output: StartsResult }
     'worktree.open': { input: { worktreeId: string }; output: ActionResult }
