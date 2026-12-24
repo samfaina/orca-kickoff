@@ -40,7 +40,7 @@ import {
   globalTemplates,
   listedFilter,
   machineKey,
-  NO_LAUNCH_ON_SERVER,
+  NO_RUN_HERE_ON_SERVER,
   onMachine,
   projectProvider,
   projectSettings,
@@ -163,7 +163,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
 
   /** Finds the worktree selected in Orca, on this machine or else on a paired server. This is the
    *  only place that does: whatever needs the selected worktree takes `selectedId` from here, or,
-   *  for a launch on this machine, from `readThisMachine`. */
+   *  for a launch, whose machine is known, from `readForLaunch`. */
   async function readSelection(): Promise<Selection> {
     const run = runOn(THIS_MACHINE)
     const [worktrees, ps] = await Promise.all([run('orca', WORKTREE_LIST_ARGS), run('orca', WORKTREE_PS_ARGS)])
@@ -178,9 +178,8 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
    *  worktree says nothing here. The server an id was found on is asked alone from then on. When no
    *  server has it but one couldn't be asked, that failure is thrown. */
   async function findOnServers(): Promise<ServerSelection | null> {
-    const context = await orca.host.call('workspace.readContext').catch(() => null)
-    const id = context?.workspaceId
-    if (!id) return null
+    const id = await focusedWorkspaceId()
+    if (id === null) return null
     const known = foundOn.get(id)
     if (known) {
       try {
@@ -203,6 +202,13 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       if (failure) throw failure.reason
       return null
     }
+  }
+
+  /** The id of the workspace focused in Orca's window, whichever machine it is on, or null when none
+   *  is or Orca can't say. */
+  async function focusedWorkspaceId(): Promise<string | null> {
+    const context = await orca.host.call('workspace.readContext').catch(() => null)
+    return context?.workspaceId || null
   }
 
   /** The worktree `id` on the paired server `server`, or null when that server doesn't list it. */
@@ -255,11 +261,19 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     return { run, projects: parseProjects(projects), worktrees: parseWorktrees(worktrees), statuses: parseWorktreePs(ps) }
   }
 
-  /** What a launch on this machine reads: this machine's projects and worktrees, and its selected
-   *  worktree, null while the selected one is on a paired server. */
-  async function readThisMachine(): Promise<MachineState & { selectedId: string | null }> {
-    const state = await readMachine(THIS_MACHINE)
-    return { ...state, selectedId: findActiveWorktreeId(state.statuses) }
+  /** What a launch on the machine `server` reads, whatever is selected in Orca: its projects and
+   *  worktrees, and the selected worktree, null while that one is on another machine. No other
+   *  paired server is asked, so one that is off holds no launch up. */
+  async function readForLaunch(server: string | null): Promise<MachineState & { selectedId: string | null }> {
+    if (server === null) {
+      const state = await readMachine(THIS_MACHINE)
+      return { ...state, selectedId: findActiveWorktreeId(state.statuses) }
+    }
+    // As `readSelection` finds it: the server's own active worktree says nothing here, and the
+    // focused workspace counts only while no worktree of this machine is active.
+    const [state, here, focused] = await Promise.all([readMachine(server), runOn(THIS_MACHINE)('orca', WORKTREE_PS_ARGS), focusedWorkspaceId()])
+    const isHere = findActiveWorktreeId(parseWorktreePs(here)) !== null
+    return { ...state, selectedId: isHere ? null : (findWorktree(state.worktrees, focused)?.id ?? null) }
   }
 
   /** The agents Orca can start in the project host setup of the worktree `worktreeId`, read each
@@ -419,9 +433,8 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   }
 
   /** Runs the quick checks and answers with their failure, or starts the create and answers that
-   *  it is under way without waiting for it. */
+   *  it is under way without waiting for it. Both run on the machine the launch names. */
   function startTask(launch: LaunchRequest): Promise<StartResult> {
-    if (launch.server !== undefined) return Promise.resolve({ ok: false, message: NO_LAUNCH_ON_SERVER })
     const id = taskOnMachine(launch, launch.task.key)
     if (creating.has(id)) return Promise.resolve({ ok: true, underWay: true })
     const running = checking.get(id)
@@ -431,9 +444,9 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     return checked
   }
 
-  async function checkAndCreate(id: string, { projectId, task, templateId, agent: choice }: LaunchRequest): Promise<StartResult> {
+  async function checkAndCreate(id: string, { projectId, server, task, templateId, agent: choice }: LaunchRequest): Promise<StartResult> {
     try {
-      const { run, selectedId, projects, worktrees } = await readThisMachine()
+      const { run, selectedId, projects, worktrees } = await readForLaunch(server ?? THIS_MACHINE)
       const project = projects.find((candidate) => candidate.id === projectId)
       if (!project) return { ok: false, message: `Orca has no project "${projectId}".` }
       // Already started, maybe by a Start that timed out but that Orca finished.
@@ -483,8 +496,9 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
         effort: agent.effort,
         prompt: prompt.prompt
       })
-      creating.set(id, { projectId, taskKey: task.key })
-      void createAndPostEnd(run, id, args, { projectId, taskKey: task.key })
+      const start = { projectId, ...(server !== undefined ? { server } : {}), taskKey: task.key }
+      creating.set(id, start)
+      void createAndPostEnd(run, id, args, start)
       return { ok: true, underWay: true }
     } catch (error) {
       return { ok: false, message: messageOf(error) }
@@ -523,7 +537,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   /** Runs a Run here of the task, or joins the one of the same task still running, so two presses
    *  launch one agent. */
   function runHere(launch: RunHereRequest): Promise<ActionResult> {
-    if (launch.server !== undefined) return Promise.resolve({ ok: false, message: NO_LAUNCH_ON_SERVER })
+    if (launch.server !== undefined) return Promise.resolve({ ok: false, message: NO_RUN_HERE_ON_SERVER })
     const id = taskOnMachine(launch, launch.task.key)
     const running = runningHere.get(id)
     if (running) return running
@@ -540,7 +554,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       // The task is about to have a task worktree. The other way round needs no check: a Run here
       // creates nothing a Start would collide with.
       if (creating.has(id) || checking.has(id)) return { ok: false, message: `${task.key} is being started. Wait for its worktree.` }
-      const [state, stored] = await Promise.all([readThisMachine(), readStoredSettings()])
+      const [state, stored] = await Promise.all([readForLaunch(THIS_MACHINE), readStoredSettings()])
       const { run } = state
       const where = runHereDestination({ projectId, task, taskWorktreeId, ...state })
       if (!where.ok) return where
