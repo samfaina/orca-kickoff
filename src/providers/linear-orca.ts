@@ -6,7 +6,7 @@ import { CliError, unreadableOutput, type RunCli } from '../cli'
 import { isRecord, text } from '../json'
 import { readLinearQuery, type LinearQuery } from '../linear-query'
 import { orcaResult } from '../orca'
-import type { LinearProject, LinearTeam, LinearWorkspace, ProviderConfigs, Task } from '../protocol'
+import { orcaOf, orcaSettingsOf, type LinearProject, type LinearTeam, type LinearWorkspace, type PairedServer, type ProviderConfigs, type Task } from '../protocol'
 import { pageAcrossQueries, requireQueries, type QueryPage } from './queries'
 import type { Provider } from './types'
 
@@ -14,8 +14,9 @@ const LIMIT = 50
 
 type Config = Required<ProviderConfigs>['linear-orca']
 
-/** What the list says when Orca has no Linear connection. */
-export const LINEAR_NOT_CONNECTED = "Linear isn't connected in Orca. Connect Linear in Orca's settings (Settings › Integrations › Linear), then reload the tasks."
+/** What the list says when the Orca the project is on has no Linear connection. */
+const linearNotConnected = (server: PairedServer | undefined): string =>
+  `Linear isn't connected in ${orcaOf(server)}. Connect Linear in ${orcaSettingsOf(server)} (Settings › Integrations › Linear), then reload the tasks.`
 
 /** The `orca linear list-issues` arguments for one page of at most `limit` tasks of `query`, after
  *  Orca's cursor `after`, of a tracker search for `search` when it isn't blank: each field of the
@@ -122,32 +123,33 @@ export const linearOrca: Provider<Config> = {
   /** Up to `LIMIT` tasks, filled across the filter's Linear queries (see `pageAcrossQueries`), with
    *  `<index>:<Orca cursor>` as the panel's cursor. A filter with no Linear query to run fails
    *  naming it (see `requireQueries`), so the panel opens its filter editor. */
-  async list(run, _project, config, request = {}) {
+  async list(run, { server }, config, request = {}) {
     const { queries } = requireQueries(request.filter, 'Add a Linear query to list Linear tasks.')
     return pageAcrossQueries(
       queries,
       request.cursor,
       LIMIT,
       (query, after, limit) => queryPage(run, linearListArgs(config, readLinearQuery(query.text), after, limit, request.query)),
-      (_query, error) => linearFailure(error)
+      (_query, error) => linearFailure(error, server)
     )
   }
 }
 
-/** What the list says when the workspace stored in the provider's configuration isn't connected. */
-export const LINEAR_WORKSPACE_NOT_CONNECTED =
-  "The Linear workspace chosen in Project settings isn't connected in Orca. Choose another workspace in Project settings, or connect it in Orca's settings (Settings › Integrations › Linear)."
+/** What the list says when the workspace stored in the provider's configuration isn't connected in
+ *  the Orca the project is on. */
+const linearWorkspaceNotConnected = (server: PairedServer | undefined): string =>
+  `The Linear workspace chosen in Project settings isn't connected in ${orcaOf(server)}. Choose another workspace in Project settings, or connect it in ${orcaSettingsOf(server)} (Settings › Integrations › Linear).`
 
-/** `error` as the failure of the list: no Linear connection says how to connect, and a workspace
- *  that isn't connected says so (Orca answers `linear_invalid_workspace` only for a `--workspace`,
- *  and Kickoff passes one only when the project chose it, never `all`); any other failure is Orca's
- *  own message. Linear rejects none of a query's values (an unknown team, state or label lists
- *  nothing), so no failure of Orca's is the filter's: only one with no Linear query to run is (see
- *  `list`). */
-function linearFailure(error: unknown): unknown {
+/** `error` as the failure of the list of a project on `server`, or on this machine without one: no
+ *  Linear connection says how to connect, and a workspace that isn't connected says so (Orca
+ *  answers `linear_invalid_workspace` only for a `--workspace`, and Kickoff passes one only when the
+ *  project chose it, never `all`); any other failure is Orca's own message. Linear rejects none of a
+ *  query's values (an unknown team, state or label lists nothing), so no failure of Orca's is the
+ *  filter's: only one with no Linear query to run is (see `list`). */
+function linearFailure(error: unknown, server: PairedServer | undefined): unknown {
   if (!(error instanceof CliError)) return error
-  if (error.code === 'linear_not_connected') return new CliError(LINEAR_NOT_CONNECTED, false, error.code)
-  if (error.code === 'linear_invalid_workspace') return new CliError(LINEAR_WORKSPACE_NOT_CONNECTED, false, error.code)
+  if (error.code === 'linear_not_connected') return new CliError(linearNotConnected(server), false, error.code)
+  if (error.code === 'linear_invalid_workspace') return new CliError(linearWorkspaceNotConnected(server), false, error.code)
   return error
 }
 

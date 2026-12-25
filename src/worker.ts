@@ -619,21 +619,22 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     }
   }
 
-  async function jiraSites(): Promise<JiraSitesResult> {
+  /** The sites of the Jira connection of the machine `server`. */
+  async function jiraSites(server: string | null): Promise<JiraSitesResult> {
     try {
-      return { kind: 'ready', sites: parseJiraSites(await runOn(THIS_MACHINE)('orca', JIRA_CONNECTION_ARGS)) }
+      return { kind: 'ready', sites: parseJiraSites(await runOn(server)('orca', JIRA_CONNECTION_ARGS)) }
     } catch (error) {
       return { kind: 'error', message: messageOf(error) }
     }
   }
 
-  /** The Linear query form's choices for the workspace `workspaceId`: its teams, with its Linear
-   *  projects and every workspace connected when `team` is blank, else with the states and labels
-   *  of the team `team`, all read at once. A failure of any is data, except the workspaces': Project
-   *  settings then offer none, and the form keeps its teams and projects. Nothing here is logged:
-   *  the answers carry the Linear organisations' names. */
-  async function linearChoices(workspaceId: string, team = ''): Promise<LinearChoicesResult> {
-    const run = runOn(THIS_MACHINE)
+  /** The Linear query form's choices for the workspace `workspaceId`, from the Linear connection of
+   *  the machine `server`: its teams, with its Linear projects and every workspace connected when
+   *  `team` is blank, else with the states and labels of the team `team`, all read at once. A failure
+   *  of any is data, except the workspaces': Project settings then offer none, and the form keeps its
+   *  teams and projects. Nothing here is logged: the answers carry the Linear organisations' names. */
+  async function linearChoices(server: string | null, workspaceId: string, team = ''): Promise<LinearChoicesResult> {
+    const run = runOn(server)
     try {
       const teams = run('orca', linearTeamListArgs(workspaceId)).then(parseLinearTeams)
       if (team.trim() === '') {
@@ -688,8 +689,8 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   orca.panels.handle('tasks.load', ({ filterId, cursor, query }) => loadTasks({ filterId, cursor, query }))
   orca.panels.handle('worktrees.load', (project) => loadWorktrees(project))
   orca.panels.handle('project.active', () => activeProjectId())
-  orca.panels.handle('jira.sites', () => jiraSites())
-  orca.panels.handle('linear.choices', ({ workspaceId, team }) => linearChoices(workspaceId, team))
+  orca.panels.handle('jira.sites', ({ server }) => jiraSites(server ?? THIS_MACHINE))
+  orca.panels.handle('linear.choices', ({ workspaceId, team, server }) => linearChoices(server ?? THIS_MACHINE, workspaceId, team))
   orca.panels.handle('agents.load', ({ server }) => loadAgents(server))
   orca.panels.handle('models.load', ({ agent, setup, server }) => loadModels(agent, setup, server ?? THIS_MACHINE))
   orca.panels.handle('task.start', startTask)

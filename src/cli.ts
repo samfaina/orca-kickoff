@@ -13,15 +13,19 @@ export type RunCli = (tool: Tool, args: string[], options?: RunOptions) => Promi
 
 /** A failure whose message is ready for the panel. `timedOut` is true when the tool didn't answer
  *  in time, so it may still be doing what it was asked. `code` is `error.code` of the tool's JSON
- *  error, such as `AUTH_REQUIRED`, or null without one: it says what kind of failure it was. */
+ *  error, such as `AUTH_REQUIRED`, or null without one: it says what kind of failure it was.
+ *  `missingLogin` is true when the tool isn't installed or has no valid login, which the person
+ *  fixes on the machine it runs on. */
 export class CliError extends Error {
   readonly timedOut: boolean
   readonly code: string | null
+  readonly missingLogin: boolean
 
-  constructor(message: string, timedOut = false, code: string | null = null) {
+  constructor(message: string, timedOut = false, code: string | null = null, missingLogin = false) {
     super(message)
     this.timedOut = timedOut
     this.code = code
+    this.missingLogin = missingLogin
   }
 }
 
@@ -49,20 +53,41 @@ export function createRunCli(environment: CliEnvironment, exec: Exec): RunCli {
         const failure = describeExecError(error)
         if (failure) {
           const code = failure.kind === 'failed' ? jsonErrorCode(failure.stdout) : null
-          throw new CliError(cliFailureMessage(tool, failure), failure.kind === 'timeout', code)
+          throw new CliError(cliFailureMessage(tool, failure), failure.kind === 'timeout', code, isLoggedOut(tool, failure, code))
         }
       }
     }
-    throw new CliError(cliFailureMessage(tool, { kind: 'not-found' }))
+    throw new CliError(cliFailureMessage(tool, { kind: 'not-found' }), false, null, true)
   }
 }
 
 /** `run` bound to one machine (ADR-0006): the paired server with the id `server`, whose Orca then
  *  answers every `orca` command, or this machine when it is null, which changes no command. `gh`
- *  and `twg` always run on this machine, with its logins. */
+ *  and `twg` always run on this machine, with its logins, and for a server one that is missing or
+ *  logged out says so (`asThisMachines`). */
 export function runOnMachine(run: RunCli, server: string | null): RunCli {
   if (server === null) return run
-  return (tool, args, options) => run(tool, tool === 'orca' ? [...args, '--environment', server] : args, options)
+  return (tool, args, options) =>
+    tool === 'orca'
+      ? run(tool, [...args, '--environment', server], options)
+      : run(tool, args, options).catch((error: unknown) => {
+          throw asThisMachines(tool, error)
+        })
+}
+
+/** `error` from `tool`, run here for a project on a paired server, saying that the tool is this
+ *  machine's when it is missing or logged out, so nobody tries to fix it on the server. Any other
+ *  failure is `error` unchanged. */
+function asThisMachines(tool: Tool, error: unknown): unknown {
+  if (!(error instanceof CliError) || !error.missingLogin) return error
+  return new CliError(`Kickoff runs ${tool} on this machine, not on the server. ${error.message}`, error.timedOut, error.code, true)
+}
+
+/** Whether `tool` failed because it has no valid login (`docs/reference.md`): twg says so with the
+ *  code `code`, and gh by its exit code with no login, and by its words with one GitHub rejects. */
+function isLoggedOut(tool: Tool, failure: CliFailure, code: string | null): boolean {
+  if (tool === 'twg') return code === 'AUTH_REQUIRED'
+  return tool === 'gh' && failure.kind === 'failed' && (failure.exitCode === 4 || failure.stderr.includes('401 Unauthorized'))
 }
 
 /** null when the executable doesn't exist, so the next candidate is tried. */

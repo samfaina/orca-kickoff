@@ -37,6 +37,13 @@ export type Task = {
  *  address, so it is shown in the panel and never logged. */
 export type PairedServer = { id: string; name: string }
 
+/** How a message names the Orca a project is on: "Orca" on this machine, or the paired server's by
+ *  its name. */
+export const orcaOf = (server: PairedServer | undefined): string => (server ? `${server.name}'s Orca` : 'Orca')
+
+/** How a message names the settings of the Orca a project is on, where Jira and Linear connect. */
+export const orcaSettingsOf = (server: PairedServer | undefined): string => (server ? `the settings of ${orcaOf(server)}` : "Orca's settings")
+
 export type ProjectRef = {
   /** Orca project id. Two copies of one repository, on two machines, can share it. */
   id: string
@@ -724,11 +731,13 @@ declare module 'orca' {
     'tasks.load': { input: { filterId?: string; cursor?: string; query?: string }; output: TaskList }
     'worktrees.load': { input: ProjectOnMachine; output: WorktreesResult }
     'project.active': { input: {}; output: ActiveProjectResult }
-    'jira.sites': { input: {}; output: JiraSitesResult }
-    /** What the Linear query form offers, for the workspace `workspaceId` ('' for the one Orca
-     *  reads without `--workspace`): with `team` blank or missing, its teams and Linear projects,
+    /** The sites of the Jira connection of the paired server `server`, or of this machine without one. */
+    'jira.sites': { input: { server?: string }; output: JiraSitesResult }
+    /** What the Linear query form offers, read from the Linear connection of the paired server
+     *  `server`, or of this machine without one, for the workspace `workspaceId` ('' for the one
+     *  Orca reads without `--workspace`): with `team` blank or missing, its teams and Linear projects,
      *  and the workspaces connected, else its teams and the lists of the team of that key. */
-    'linear.choices': { input: { workspaceId: string; team?: string }; output: LinearChoicesResult }
+    'linear.choices': { input: { workspaceId: string; team?: string; server?: string }; output: LinearChoicesResult }
     /** The agents Orca can start in each project host setup the active project's cards launch in,
      *  for the cards, and in the selected worktree's, for the Prompt templates view's Agent: read again on each
      *  request, once per setup. An error with no worktree selected, or with one that isn't on the
