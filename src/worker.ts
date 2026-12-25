@@ -16,12 +16,14 @@ import {
   findActiveWorktreeId,
   findTaskWorktrees,
   findWorktree,
+  isServerUnavailable,
   launchedTerminal,
   parsePairedServers,
   parseProjects,
   parseWorktreePs,
   parseWorktrees,
   PROJECT_LIST_ARGS,
+  serverOutage,
   setupOf,
   startSetup,
   terminalSwitchArgs,
@@ -57,11 +59,13 @@ import {
   type RunHereRequest,
   type LinearChoicesResult,
   type ModelsResult,
+  type Outage,
   type PairedServer,
   type SetupAgentsResult,
   type ProjectOnMachine,
   type ProjectRef,
   type ProjectSettings,
+  type ServerOutage,
   type Settings,
   type StartEnded,
   type StartResult,
@@ -133,20 +137,23 @@ type MachineState = { run: RunCli; projects: ProjectRef[]; worktrees: OrcaWorktr
 
 type OrcaState = MachineState & { server: PairedServer | null; selectedId: string | null }
 
-/** Why the projects or worktrees of the paired server with the id `server` couldn't be read. */
-class ServerError extends CliError {
-  readonly server: string
+/** Why the selected worktree, `worktreeId`, or its project couldn't be read: the paired servers it
+ *  can be on that gave no answer, one or more. */
+class OutageError extends CliError {
+  readonly outages: ServerOutage[]
+  readonly worktreeId: string
 
-  constructor(server: string, cause: unknown) {
-    super(messageOf(cause), cause instanceof CliError && cause.timedOut, cause instanceof CliError ? cause.code : null)
-    this.server = server
+  constructor(outages: ServerOutage[], worktreeId: string, code: string | null = null) {
+    super(outages[0].reason, false, code)
+    this.outages = outages
+    this.worktreeId = worktreeId
   }
 }
 
 /** `activate` with its dependencies passed in, so tests can answer for the CLIs. */
 export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl, readFile }: WorkerDependencies): void {
-  /** The project of the last successful lookup and `run` bound to its machine, used when Orca can't
-   *  answer. */
+  /** The project of the last successful lookup and `run` bound to its machine, used when this
+   *  machine's Orca can't answer. */
   let lastActive: { project: ProjectRef; run: RunCli } | null = null
   /** Starts running their quick checks, by `taskOnMachine`, so a second Start joins the first. */
   const checking = new Map<string, Promise<StartResult>>()
@@ -164,6 +171,10 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   /** The paired server each focused worktree was found on, by the worktree's id. */
   const foundOn = new Map<string, PairedServer>()
 
+  /** The worktrees and projects each paired server last listed, by its id: they say which project
+   *  the selected worktree is of while its server doesn't answer. */
+  const lastListed = new Map<string, { worktrees: OrcaWorktree[]; projects: ProjectRef[] }>()
+
   /** Finds the worktree selected in Orca, on this machine or else on a paired server. This is the
    *  only place that does: whatever needs the selected worktree takes `selectedId` from here, or,
    *  for a launch, whose machine is known, from `readForLaunch`. */
@@ -179,7 +190,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   /** The paired server that has the workspace focused in Orca's window, with that worktree, or null
    *  when none has it: no server is paired, or no worktree is selected. A server's own active
    *  worktree says nothing here. The server an id was found on is asked alone from then on. When no
-   *  server has it but one couldn't be asked, that failure is thrown. */
+   *  server has it but some couldn't be asked, their outages are thrown. */
   async function findOnServers(): Promise<ServerSelection | null> {
     const id = await focusedWorkspaceId()
     if (id === null) return null
@@ -201,8 +212,12 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       foundOn.set(id, found.server)
       return found
     } catch {
-      const failure = (await Promise.allSettled(asked)).find((answer) => answer.status === 'rejected')
-      if (failure) throw failure.reason
+      const outages = (await Promise.allSettled(asked)).flatMap((answer) => {
+        if (answer.status === 'fulfilled') return []
+        if (answer.reason instanceof OutageError) return answer.reason.outages
+        throw answer.reason
+      })
+      if (outages.length > 0) throw new OutageError(outages, id)
       return null
     }
   }
@@ -217,7 +232,8 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   /** The worktree `id` on the paired server `server`, or null when that server doesn't list it. */
   async function findOn(server: PairedServer, id: string): Promise<ServerSelection | null> {
     const run = runOn(server.id)
-    const worktrees = await answerOf(server, run('orca', WORKTREE_LIST_ARGS).then(parseWorktrees))
+    const worktrees = await answerOf(server, id, run('orca', WORKTREE_LIST_ARGS).then(parseWorktrees))
+    lastListed.set(server.id, { worktrees, projects: lastListed.get(server.id)?.projects ?? [] })
     return findWorktree(worktrees, id) ? { server, run, selectedId: id, worktrees } : null
   }
 
@@ -236,7 +252,9 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       const server = servers.find(({ id }) => id === found.id) ?? found
       return { server, projects: parseProjects(projects, server), statuses: parseWorktreePs(ps) }
     })
-    return { ...selection, ...(await answerOf(found, read)) }
+    const state = { ...selection, ...(await answerOf(found, selection.selectedId, read)) }
+    lastListed.set(found.id, state)
+    return state
   }
 
   /** The servers this machine is paired with. An Orca that can't list them, such as one without the
@@ -247,13 +265,28 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       .catch(() => [])
   }
 
-  /** `answer`, read from the paired server `server`, with any failure as a `ServerError`. */
-  async function answerOf<T>(server: PairedServer, answer: Promise<T>): Promise<T> {
+  /** `answer`, read from the paired server `server` for the selected worktree, `worktreeId`, with
+   *  any failure as an `OutageError`. */
+  async function answerOf<T>(server: PairedServer, worktreeId: string, answer: Promise<T>): Promise<T> {
     try {
       return await answer
     } catch (error) {
-      throw new ServerError(server.id, error)
+      const failure = error instanceof CliError ? error : new CliError(messageOf(error))
+      throw new OutageError([serverOutage(server, failure)], worktreeId, failure.code)
     }
+  }
+
+  /** What the panel gets for `error`: the outage of the server that last listed the selected
+   *  worktree, with its project, or else every server's, with none. */
+  function outageAnswer({ outages, worktreeId }: OutageError): Outage {
+    for (const outage of outages) {
+      const listed = lastListed.get(outage.server.id)
+      const worktree = findWorktree(listed?.worktrees ?? [], worktreeId)
+      const project = listed?.projects.find(({ id }) => id === worktree?.projectId)
+      // The project has the server's name as of the last load, which `foundOn` may not.
+      if (project) return { kind: 'outage', project, outages: [{ ...outage, server: project.server ?? outage.server }], worktreeId }
+    }
+    return { kind: 'outage', project: null, outages, worktreeId }
   }
 
   /** The projects and worktrees of the machine `server`, whatever is selected in Orca. The projects
@@ -365,7 +398,8 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   }
 
   /** The active project, `run` bound to its machine and Orca's state, or the last known project with
-   *  a warning (and no state) when Orca can't answer. */
+   *  a warning (and no state) when this machine's Orca can't answer. An `OutageError` is thrown: it
+   *  says the selection is on a server, and the last known project may not be that one. */
   async function activeProject(): Promise<{ project: ProjectRef | null; run: RunCli; state: OrcaState | null; warning: string | null; orcaError: string | null }> {
     try {
       const state = await readOrca()
@@ -373,9 +407,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       if (project) lastActive = { project, run: state.run }
       return { project, run: state.run, state, warning: null, orcaError: null }
     } catch (error) {
-      if (!lastActive) throw error
-      // A server that didn't answer says the selection is there: a project of another machine isn't it.
-      if (error instanceof ServerError && error.server !== lastActive.project.server?.id) throw error
+      if (!lastActive || error instanceof OutageError) throw error
       const message = messageOf(error)
       return { ...lastActive, state: null, warning: `Using the last known project (${lastActive.project.name}). ${message}`, orcaError: message }
     }
@@ -384,9 +416,12 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   /** A page of the tasks of the filter `filterId` names, on the project's tracker, among its own
    *  and the global ones of that tracker: of its whole list, or of a tracker search with `query`.
    *  Its queries run as `filterAsRun` gives them, with the project's Jira project key and Linear
-   *  team key. A failure its queries cause names it. */
+   *  team key. A failure its queries cause names it. A paired server that gives no answer is an
+   *  outage, also when it is lost only as its tracker is asked. */
   async function loadTasks({ filterId, ...request }: { filterId?: string } & Omit<PageRequest, 'filter'>): Promise<TaskList> {
     let project: ProjectRef | null = null
+    const lost: ServerOutage[] = []
+    let selectedId = ''
     try {
       const active = await activeProject()
       project = active.project
@@ -400,7 +435,15 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       const filter = listedFilter(settings, tracker, global, filterId)
       const asRun = filterAsRun(filter, tracker, settings)
       if (!asRun.ok) return { kind: 'error', project, message: asRun.message, needsTrackerKey: true }
-      const page = await taskLister(providerId)(active.run, project, settings, { ...request, filter: asRun.filter })
+      const { server } = project
+      selectedId = active.state?.selectedId ?? ''
+      // Noted here because a provider can reword the failure of a query, which drops its code.
+      const run: RunCli = (tool, args, options) =>
+        active.run(tool, args, options).catch((error: unknown) => {
+          if (server && tool === 'orca' && isServerUnavailable(error)) lost.push(serverOutage(server, error))
+          throw error
+        })
+      const page = await taskLister(providerId)(run, project, settings, { ...request, filter: asRun.filter })
       const { state } = active
       return {
         kind: 'ready',
@@ -415,6 +458,8 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
         warning: active.warning
       }
     } catch (error) {
+      if (error instanceof OutageError) return outageAnswer(error)
+      if (lost.length > 0) return { kind: 'outage', project, outages: [lost[0]], worktreeId: selectedId }
       if (error instanceof FilterError) return { kind: 'error', project, message: error.message, filterId: error.filterId }
       return { kind: 'error', project, message: messageOf(error) }
     }
@@ -613,8 +658,9 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     try {
       const { selectedId, worktrees, server } = await readSelection()
       const selected = findWorktree(worktrees, selectedId)
-      return { projectId: selected?.projectId ?? null, setup: selected ? setupOf(selected) : null, ...(server ? { server: server.id } : {}) }
+      return { projectId: selected?.projectId ?? null, setup: selected ? setupOf(selected) : null, ...(server && selectedId ? { server: server.id, worktreeId: selectedId } : {}) }
     } catch (error) {
+      if (error instanceof OutageError) return outageAnswer(error)
       return { kind: 'error', message: messageOf(error) }
     }
   }

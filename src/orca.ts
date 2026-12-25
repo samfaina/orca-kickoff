@@ -4,7 +4,7 @@ import { agentFlags, type AgentLaunchFlags } from './agent-choice'
 import { CliError, cleanMessage, jsonErrorCode, jsonErrorMessage, unreadableOutput } from './cli'
 import { isRecord, nonEmpty, parseJson } from './json'
 import { githubIssueNumber, taskKeyFromWorktreeName } from './naming'
-import type { PairedServer, ProjectRef, Task, TaskWorktree, TrackerId } from './protocol'
+import type { PairedServer, ProjectRef, ServerOutage, Task, TaskWorktree, TrackerId } from './protocol'
 
 export const PROJECT_LIST_ARGS = ['project', 'list', '--json']
 export const WORKTREE_LIST_ARGS = ['worktree', 'list', '--json']
@@ -45,6 +45,23 @@ export function parsePairedServers(stdout: string): PairedServer[] {
     if (!isRecord(server) || !nonEmpty(server.id)) return []
     return [{ id: server.id, name: nonEmpty(server.name) ? server.name : server.id }]
   })
+}
+
+/** Orca's codes for a paired server it can't talk to, whatever it was asked. The second covers an
+ *  Orca too old on either side: only its message tells which. */
+const SERVER_UNAVAILABLE = 'remote_runtime_unavailable'
+const INCOMPATIBLE = 'incompatible_runtime'
+
+/** Whether `error`, from an `orca` command about a paired server, says that the server gave no
+ *  answer, whatever the command was: not that what it asked for there failed, such as a tracker. */
+export const isServerUnavailable = (error: unknown): error is CliError =>
+  error instanceof CliError && (error.code === SERVER_UNAVAILABLE || error.code === INCOMPATIBLE)
+
+/** `error`, from reading the projects or worktrees of the paired server `server`, as its outage. */
+export function serverOutage(server: PairedServer, error: CliError): ServerOutage {
+  const { code, timedOut, message } = error
+  if (code === INCOMPATIBLE) return { server, cause: message.includes('This Orca client is too old') ? 'client-too-old' : 'server-too-old', reason: message }
+  return { server, cause: code === SERVER_UNAVAILABLE || timedOut ? 'unreachable' : 'failed', reason: message }
 }
 
 /** Projects from `orca project list --json`, on `server`, the paired server that answered, or on

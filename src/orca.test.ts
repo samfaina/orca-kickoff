@@ -10,7 +10,9 @@ import {
   parsePairedServers,
   parseProjects,
   parseWorktreePs,
+  isServerUnavailable,
   parseWorktrees,
+  serverOutage,
   terminalSwitchArgs,
   worktreeActivateArgs,
   worktreeCreateArgs
@@ -272,4 +274,20 @@ test('an answer from worktree create is checked for errors', () => {
     () => checkOrcaAnswer(JSON.stringify({ ok: false, error: { code: 'invalid_argument', message: 'Pick a different worktree name' } })),
     /orca failed: Pick a different worktree name/
   )
+})
+
+test("a server's outage says which Orca is too old, or that the server can't be reached", () => {
+  const studio = { id: 'env-studio', name: 'studio' }
+  const failure = (message: string, code: string | null, timedOut = false) => new CliError(message, timedOut, code)
+  const cases = [
+    { error: failure('Could not connect.', 'remote_runtime_unavailable'), cause: 'unreachable', unavailable: true },
+    { error: failure("orca didn't answer in time.", null, true), cause: 'unreachable', unavailable: false },
+    { error: failure('The selected Orca server is too old for this client.', 'incompatible_runtime'), cause: 'server-too-old', unavailable: true },
+    { error: failure('This Orca client is too old for the selected server.', 'incompatible_runtime'), cause: 'client-too-old', unavailable: true },
+    { error: failure('Could not connect to Jira.', 'runtime_error'), cause: 'failed', unavailable: false }
+  ]
+  for (const { error, cause, unavailable } of cases) {
+    assert.deepEqual(serverOutage(studio, error), { server: studio, cause, reason: error.message })
+    assert.equal(isServerUnavailable(error), unavailable, error.message)
+  }
 })

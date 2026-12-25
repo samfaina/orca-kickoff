@@ -44,6 +44,34 @@ export const orcaOf = (server: PairedServer | undefined): string => (server ? `$
 /** How a message names the settings of the Orca a project is on, where Jira and Linear connect. */
 export const orcaSettingsOf = (server: PairedServer | undefined): string => (server ? `the settings of ${orcaOf(server)}` : "Orca's settings")
 
+/** Why a paired server couldn't say its projects and worktrees: `unreachable`, it is off, its Orca is
+ *  closed or the network doesn't get there; its Orca, or this machine's, is too old for the other; or
+ *  `failed`, any other failure. `reason` is Orca's message, which can hold the server's
+ *  address: shown, never logged. */
+export type ServerOutage = { server: PairedServer; cause: 'unreachable' | 'server-too-old' | 'client-too-old' | 'failed'; reason: string }
+
+/** What the worker answers when the selected worktree is on a paired server that gave no answer,
+ *  and never for an error of the tracker. `project` is that worktree's when its server listed it
+ *  before, and `outages` then has that server alone; else null, and `outages` has every server that
+ *  didn't answer, since the worktree can be on any of them. `worktreeId` is the selected worktree's,
+ *  for the panel to know it when a restarted worker doesn't; it holds a path, so it is never logged. */
+export type Outage = { kind: 'outage'; project: ProjectRef | null; outages: ServerOutage[]; worktreeId: string }
+
+/** What the panel says of each cause, and what to do about it; without `advice`, Orca's reason. */
+const OUTAGE_TEXT: Record<ServerOutage['cause'], { headline: (name: string) => string; advice?: string }> = {
+  unreachable: { headline: (name) => `Can't reach ${name}` },
+  'server-too-old': { headline: (name) => `The Orca on ${name} is too old for this machine's Kickoff`, advice: 'Update Orca on that server.' },
+  'client-too-old': { headline: (name) => `This machine's Orca is too old for the one on ${name}`, advice: 'Update Orca on this machine.' },
+  failed: { headline: (name) => `Couldn't read the projects of ${name}` }
+}
+
+/** What the panel says of an outage: which server, `consequence` after it when there is one, and
+ *  why, or which Orca to update. */
+export function outageMessage({ server, cause, reason }: ServerOutage, consequence = ''): string {
+  const { headline, advice = reason } = OUTAGE_TEXT[cause]
+  return `${headline(server.name)}${consequence}. ${advice}`
+}
+
 export type ProjectRef = {
   /** Orca project id. Two copies of one repository, on two machines, can share it. */
   id: string
@@ -590,6 +618,7 @@ export type TaskWorktree = { worktreeId: string; name: string; agent: string | n
 export type TaskList =
   /** No worktree selected in Orca. */
   | { kind: 'no-project' }
+  | Outage
   /** No provider for this project. */
   | { kind: 'needs-config'; project: ProjectRef }
   /** `filterId`: the filter one of whose queries failed, or that has none to run; the panel opens
@@ -628,9 +657,9 @@ export type WorktreesResult =
 export type StartsResult = { starting: string[] }
 
 /** The selected worktree's project id and project host setup key (`setupOf` in `src/orca.ts`),
- *  both null when no worktree is selected, and the id of the paired server it is on, absent on this
- *  machine. */
-export type ActiveProjectResult = { projectId: string | null; setup: string | null; server?: string } | { kind: 'error'; message: string }
+ *  both null when no worktree is selected, and, when it is on a paired server, that server's id and
+ *  its own; or the outage of the servers it can be on. */
+export type ActiveProjectResult = { projectId: string | null; setup: string | null; server?: string; worktreeId?: string } | Outage | { kind: 'error'; message: string }
 
 export type JiraSitesResult =
   | { kind: 'ready'; sites: { id: string; name: string }[] }
