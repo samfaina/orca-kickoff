@@ -98,6 +98,10 @@ const TIMEOUT_GUARD_MS = 5 * 60_000
  *  one whose connection to a paired server was lost: the worktree and its agent may exist. */
 const UNKNOWN_OUTCOME = 'agent_session_operation_unknown'
 
+/** How often a wait for the paired servers looks whether another worktree has been selected: one that
+ *  is off takes 12 s to say so (`docs/reference.md`). */
+const SELECTION_CHECK_MS = 1_000
+
 /** What `runOn` takes for this machine: no paired server. */
 const THIS_MACHINE = null
 
@@ -113,6 +117,8 @@ const NO_SETUP_WORKTREE = "Orca lists no worktree of this project's setup, so Ki
 export type WorkerDependencies = {
   run: RunCli
   now: () => number
+  /** Resolves after `ms`. */
+  pause: (ms: number) => Promise<void>
   /** The file URL of this file, where Orca loaded it from: inside the installed content folder,
    *  or the folder of a development plugin. */
   workerUrl: string
@@ -120,7 +126,13 @@ export type WorkerDependencies = {
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
-  activateWith(orca, { run: systemRunCli(), now: Date.now, workerUrl: import.meta.url, readFile: (url) => readFile(url, 'utf8') })
+  activateWith(orca, {
+    run: systemRunCli(),
+    now: Date.now,
+    pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    workerUrl: import.meta.url,
+    readFile: (url) => readFile(url, 'utf8')
+  })
 }
 
 /** The worktree selected in Orca, by its id, null when none is, with the machine it is on, the paired
@@ -151,7 +163,7 @@ class OutageError extends CliError {
 }
 
 /** `activate` with its dependencies passed in, so tests can answer for the CLIs. */
-export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl, readFile }: WorkerDependencies): void {
+export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, pause, workerUrl, readFile }: WorkerDependencies): void {
   /** The project of the last successful lookup and `run` bound to its machine, used when this
    *  machine's Orca can't answer. */
   let lastActive: { project: ProjectRef; run: RunCli } | null = null
@@ -177,23 +189,43 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
 
   /** Finds the worktree selected in Orca, on this machine or else on a paired server. This is the
    *  only place that does: whatever needs the selected worktree takes `selectedId` from here, or,
-   *  for a launch, whose machine is known, from `readForLaunch`. */
+   *  for a launch, whose machine is known, from `readForLaunch`. When another worktree is selected
+   *  while the servers are asked, it starts again, so one that is off holds up no other project. */
   async function readSelection(): Promise<Selection> {
     const run = runOn(THIS_MACHINE)
     const [worktrees, ps] = await Promise.all([run('orca', WORKTREE_LIST_ARGS), run('orca', WORKTREE_PS_ARGS)])
     const statuses = parseWorktreePs(ps)
     const selectedId = findActiveWorktreeId(statuses)
-    const onServer = selectedId === null ? await findOnServers() : null
-    return onServer ?? { server: null, run, selectedId, worktrees: parseWorktrees(worktrees), statuses }
+    const focused = selectedId === null ? await focusedWorkspaceId() : null
+    if (focused !== null) {
+      const search = findOnServers(focused)
+      if (await isDeselectedBefore(search, focused)) return readSelection()
+      const onServer = await search
+      if (onServer) return onServer
+    }
+    return { server: null, run, selectedId, worktrees: parseWorktrees(worktrees), statuses }
   }
 
-  /** The paired server that has the workspace focused in Orca's window, with that worktree, or null
-   *  when none has it: no server is paired, or no worktree is selected. A server's own active
+  /** Whether another workspace than `id` is focused in Orca's window before `search` ends. A failure
+   *  of `search` only ends the wait here: a caller that drops `search` leaves none unhandled. No
+   *  focused workspace says nothing, since Orca may just not have answered. */
+  async function isDeselectedBefore(search: Promise<unknown>, id: string): Promise<boolean> {
+    const ended = search.then(
+      () => true,
+      () => true
+    )
+    while (!(await Promise.race([ended, pause(SELECTION_CHECK_MS)]))) {
+      const focused = await focusedWorkspaceId()
+      if (focused !== null && focused !== id) return true
+    }
+    return false
+  }
+
+  /** The paired server that has the workspace `id`, the one focused in Orca's window, with that
+   *  worktree, or null when none has it, as when no server is paired. A server's own active
    *  worktree says nothing here. The server an id was found on is asked alone from then on. When no
    *  server has it but some couldn't be asked, their outages are thrown. */
-  async function findOnServers(): Promise<ServerSelection | null> {
-    const id = await focusedWorkspaceId()
-    if (id === null) return null
+  async function findOnServers(id: string): Promise<ServerSelection | null> {
     const known = foundOn.get(id)
     if (known) {
       try {
