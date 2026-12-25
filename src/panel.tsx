@@ -99,6 +99,7 @@ import {
   type LinearChoicesResult,
   type LinearWorkspace,
   type ActionResult,
+  type ActiveProjectResult,
   type AgentChoice,
   type AgentsResult,
   type SetupAgentsResult,
@@ -158,8 +159,13 @@ const CONFIRM_DELETE_MS = 4_000
 const POLL_MS = 3_000
 /** How many of those checks find the server of an outage answering before the list is asked for
  *  again, after the first one that does: an outage only a load finds, such as an Orca too old for
- *  the tracker's command, would otherwise reload the list on every check. */
+ *  the tracker's command, would otherwise reload the list on every check. A server that couldn't be
+ *  reached is asked again on each: it is coming back. */
 const CHECKS_PER_RETRY = 10
+/** How many of those checks can wait at once while a paired server's project is listed. A server that
+ *  is off takes 12 s to fail one, and the next ones find a selection that has moved meanwhile with no
+ *  event. For a project of this machine, one at a time. */
+const MAX_SERVER_CHECKS = 5
 /** Orca detects the agent of a new worktree a few seconds after its create ends, so the panel
  *  reads the worktrees once more after this pause. */
 const AGENT_CHECK_MS = 5_000
@@ -639,16 +645,20 @@ const moreError = atom<string | null>(null)
 let generation = 0
 
 /** The active project of the last poll, by `machineKey`, null for none, or undefined when the next
- *  poll measures against the list instead: before the first poll, and after every load the poll
- *  didn't ask for. */
+ *  poll measures against the list instead: before the first poll, after every load the poll didn't
+ *  ask for, and after a poll that found an outage. */
 let lastPolledProject: string | null | undefined
 
 /** How many polls in a row found the server of the outage shown answering. */
 let answeredPolls = 0
 
+/** The worktree selected on a paired server as the last poll found it, with its project by
+ *  `machineKey`, or null: it tells whose the outage of a worker that restarted is. */
+let selectedOnServer: { worktreeId: string; project: string } | null = null
+
 /** Rises with each change of the tracker settings, the ones that change what the list loads. */
 let trackerSettingsVersion = 0
-/** The `trackerSettingsVersion` the list shown was loaded with. Done in Project settings loads the
+/** The `trackerSettingsVersion` the list shown, or the outage a load found in its place, was asked with. Done in Project settings loads the
  *  list again while it is behind, so the list shows the tracker settings as they are. */
 let listedTrackerSettingsVersion = 0
 
@@ -1598,6 +1608,16 @@ async function load(reason: 'poll' | 'other' = 'other'): Promise<void> {
   if (mine === generation) await showAnswer(asked, reason, mine)
 }
 
+/** `answer`, with the project listed when it is an outage that names none but whose selected worktree
+ *  the last poll found in that project: a worker that restarted forgets whose it is. */
+function withKnownProject<T extends TaskList | ActiveProjectResult>(answer: T): T | Outage {
+  if (!('kind' in answer) || answer.kind !== 'outage' || answer.project || answer.worktreeId !== selectedOnServer?.worktreeId) return answer
+  const project = listedProject()
+  const outages = answer.outages.filter(({ server }) => server.id === project?.server?.id)
+  if (!project || outages.length === 0 || listedProjectKey() !== selectedOnServer.project) return answer
+  return { ...answer, project, outages }
+}
+
 /** The list as it is with the outage `answer`: its tasks stay when they are of the project of the
  *  outage, on that server. null when there are none to keep, or they aren't known to be of it. */
 function keptList(answer: Outage): ReadyTaskList | null {
@@ -1609,7 +1629,7 @@ function keptList(answer: Outage): ReadyTaskList | null {
 /** Shows what the worker answered to the load `mine`, or, for an outage, to a poll. */
 async function showAnswer({ answer, askedAt, worktreesAskedAt, savedTrackerSettings }: AskedTasks, reason: 'poll' | 'other', mine: number): Promise<void> {
   // A change of active project drops the Prompt templates view's draft and the filter editor's. An answer
-  // that names no project because the worker didn't answer says nothing about it.
+  // that names no project, because the worker didn't answer or in an outage, says nothing about it.
   const answered = answer.kind === 'no-project' ? null : answer.project ? machineKey(onMachine(answer.project)) : undefined
   // A draft names its project but not its machine: it was opened for the project listed until now.
   const isOfAnother = (projectId: string) => answered !== viewStateFor || (answer.kind !== 'no-project' && answer.project?.id !== projectId)
@@ -1745,7 +1765,7 @@ async function askTasks(input: { query?: string }): Promise<AskedTasks> {
   const askedAt = ++startClock
   const worktreesAskedAt = ++worktreesClock
   try {
-    return { answer: await plugin.request('tasks.load', input, { timeoutMs: LOAD_TIMEOUT_MS }), askedAt, worktreesAskedAt, savedTrackerSettings: version }
+    return { answer: withKnownProject(await plugin.request('tasks.load', input, { timeoutMs: LOAD_TIMEOUT_MS })), askedAt, worktreesAskedAt, savedTrackerSettings: version }
   } catch (error) {
     const message = `Kickoff's worker didn't answer (${errorCode(error)}). Reload to try again.`
     return { answer: { kind: 'error', project: null, message }, askedAt, worktreesAskedAt, savedTrackerSettings: version }
@@ -1793,7 +1813,8 @@ function changeField(value: string): void {
 
 /** Asks for the next page of the list, or of the tracker search shown, and appends its tasks,
  *  skipping keys already listed. A page that arrives after a reload or after the tracker search changed
- *  is dropped; one for another project or filter means the list changed, so it is loaded again.
+ *  is dropped; one for another project or filter means the list changed, so it is loaded again. A
+ *  failure, or an outage of the list's own server, keeps the list and says why above the button.
  *  Pending settings are not saved first: the cursor belongs to the list of the filter, or the
  *  tracker search, that listed the first page, with the queries saved then, so the request names
  *  that filter, and a tracker search sends its words again with it. */
@@ -1809,7 +1830,7 @@ async function loadMore(): Promise<void> {
   const page = { filterId: current.filterId, cursor }
   let answer: TaskList
   try {
-    answer = await plugin.request('tasks.load', found ? { ...page, query: found.query } : page, { timeoutMs: LOAD_TIMEOUT_MS })
+    answer = withKnownProject(await plugin.request('tasks.load', found ? { ...page, query: found.query } : page, { timeoutMs: LOAD_TIMEOUT_MS }))
   } catch (error) {
     answer = { kind: 'error', project: null, message: `Kickoff's worker didn't answer (${errorCode(error)}).` }
   }
@@ -2140,6 +2161,13 @@ function shownOutages(): ServerOutage[] | null {
   return current?.kind === 'outage' || current?.kind === 'ready' ? (current.outages ?? null) : null
 }
 
+/** Whether a poll that found the selected worktree's server answering loads again what an outage
+ *  keeps from view. It counts the poll. */
+function retriesOutage(): boolean {
+  const outages = shownOutages()
+  return outages !== null && (answeredPolls++ % CHECKS_PER_RETRY === 0 || outages.some(({ cause }) => cause === 'unreachable'))
+}
+
 /** Several outages as one text. */
 const outageText = (outages: readonly ServerOutage[]) => outages.map((outage) => outageMessage(outage)).join(' ')
 
@@ -2172,7 +2200,7 @@ export function setup(ctx: PanelContext): void {
   // as two `main` worktrees of different projects, so the panel also asks while it is visible,
   // and not while a load is under way. An answer is measured against the last one, so a project
   // the list can't show reloads it once, not on every poll; after any other load it is measured
-  // against the list.
+  // against the list. An outage it finds shows without a load, and the first answer after it loads.
   lastPolledProject = undefined
   set(agentStarting, {})
   set(cardTemplates, {})
@@ -2196,35 +2224,42 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push({ dispose: closeTemplate })
   ctx.subscriptions.push({ dispose: closeFilter })
   answeredPolls = 0
-  let polling = false
+  selectedOnServer = null
+  let waiting = 0
+  let pollsAsked = 0
+  let lastAnswered = 0
   const poll = async () => {
-    if (polling || read(loading) || !read(ctx.visible)) return
-    polling = true
+    const limit = shownOutages() !== null || listedProject()?.server ? MAX_SERVER_CHECKS : 1
+    if (waiting >= limit || read(loading) || !read(ctx.visible)) return
+    waiting++
+    const order = ++pollsAsked
     const mine = generation
     try {
-      const answer = await plugin.request('project.active', {})
-      // A load asked for meanwhile knows better: a server that is off takes 12 s to say so, and the
-      // selection may have left it since.
-      if (mine !== generation) return
+      const answer = withKnownProject(await plugin.request('project.active', {}))
+      // A load, or a later poll that answered first, knows better: the selection may have left a
+      // server that is off while it took its 12 s to say so.
+      if (mine !== generation || order < lastAnswered) return
+      lastAnswered = order
       if ('kind' in answer && answer.kind === 'outage') {
         answeredPolls = 0
         lastPolledProject = undefined
-        // Project settings that opened by themselves for this project stay: they are kept here.
-        const settingUp = read(settingsChoice) === 'auto' && needsSettings(read(list)) && answer.project !== null && listedProjectKey() === machineKey(onMachine(answer.project))
+        // The Project settings of a project with no tracker yet, open by themselves, stay: they are kept here.
+        const settingUp = read(list)?.kind === 'needs-config' && answer.project !== null && listedProjectKey() === machineKey(onMachine(answer.project))
         if (!settingUp) await showAnswer({ answer, askedAt: 0, worktreesAskedAt: worktreesShownAt, savedTrackerSettings: null }, 'poll', mine)
         return
       }
       if (!('projectId' in answer)) return
-      const { projectId, server, setup: selectedSetup } = answer
+      const { projectId, server, setup: selectedSetup, worktreeId } = answer
       const active = projectId === null ? null : machineKey({ projectId, server })
+      selectedOnServer = active !== null && worktreeId !== undefined ? { worktreeId, project: active } : null
       const before = lastPolledProject === undefined ? listedProjectKey() : lastPolledProject
       lastPolledProject = active
       if (before !== undefined && active !== before) {
         // The tracker search narrowed the other project's list.
         leaveTrackerSearch()
         void load('poll')
-      } else if (shownOutages() !== null && answeredPolls++ % CHECKS_PER_RETRY === 0) {
-        // The server answers again. What it was asked for before, the list or the tracker search shown, is asked for again.
+      } else if (retriesOutage()) {
+        // The server answers again, so the list, or the tracker search shown, is asked for again.
         void load('poll')
       } else {
         // Another worktree of the project may be selected now, in another setup: the cards of tasks
@@ -2235,7 +2270,7 @@ export function setup(ctx: PanelContext): void {
     } catch {
       // The worker didn't answer: the next poll asks again.
     } finally {
-      polling = false
+      waiting--
     }
   }
   const timer = setInterval(() => void poll(), POLL_MS)
@@ -3142,6 +3177,17 @@ function isListOfFilterShown(list: ReadyTaskList): boolean {
   return shown.provider === list.provider && trackerFilters(shown)?.shownFilterId === list.filterId
 }
 
+/** What the panel says of each server that didn't answer, one under the other. */
+function OutageTexts({ outages, consequence }: { outages: ServerOutage[]; consequence?: string }) {
+  return (
+    <Stack gap="xs">
+      {outages.map((outage) => (
+        <Text key={outage.server.id}>{outageMessage(outage, consequence)}</Text>
+      ))}
+    </Stack>
+  )
+}
+
 /** An outage with no tasks to keep: each server that didn't answer, with why, and a button that
  *  tries again. The panel tries by itself too, once the server answers. */
 function OutageView({ project, outages }: { project: ProjectRef | null; outages: ServerOutage[] }) {
@@ -3149,11 +3195,7 @@ function OutageView({ project, outages }: { project: ProjectRef | null; outages:
     <>
       {project ? <FiltersSection projectId={project.id} /> : null}
       <Callout tone="danger" title="Couldn't load tasks" icon="error">
-        <Stack gap="xs">
-          {outages.map((outage) => (
-            <Text key={outage.server.id}>{outageMessage(outage)}</Text>
-          ))}
-        </Stack>
+        <OutageTexts outages={outages} />
       </Callout>
       <Row gap="none" align="center">
         <Button key="try-again" icon="refresh" size="sm" variant="outline" disabled={read(loading)} onPress={() => void load()}>
@@ -3287,11 +3329,7 @@ function ReadyList({ list }: { list: ReadyTaskList }) {
       ) : null}
       {list.outages ? (
         <Callout tone="warning" icon="warning">
-          <Stack gap="xs">
-            {list.outages.map((outage) => (
-              <Text key={outage.server.id}>{outageMessage(outage, ', so Start and Run here are off')}</Text>
-            ))}
-          </Stack>
+          <OutageTexts outages={list.outages} consequence=", so Start and Run here are off" />
         </Callout>
       ) : list.worktrees === null ? (
         <Callout tone="warning" icon="warning">

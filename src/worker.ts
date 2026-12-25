@@ -152,8 +152,8 @@ class OutageError extends CliError {
 
 /** `activate` with its dependencies passed in, so tests can answer for the CLIs. */
 export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl, readFile }: WorkerDependencies): void {
-  /** The project of the last successful lookup and `run` bound to its machine, used when Orca can't
-   *  answer. */
+  /** The project of the last successful lookup and `run` bound to its machine, used when this
+   *  machine's Orca can't answer. */
   let lastActive: { project: ProjectRef; run: RunCli } | null = null
   /** Starts running their quick checks, by `taskOnMachine`, so a second Start joins the first. */
   const checking = new Map<string, Promise<StartResult>>()
@@ -283,9 +283,10 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       const listed = lastListed.get(outage.server.id)
       const worktree = findWorktree(listed?.worktrees ?? [], worktreeId)
       const project = listed?.projects.find(({ id }) => id === worktree?.projectId)
-      if (project) return { kind: 'outage', project: { ...project, server: outage.server }, outages: [outage] }
+      // The project has the server's name as of the last load, which `foundOn` may not.
+      if (project) return { kind: 'outage', project, outages: [{ ...outage, server: project.server ?? outage.server }], worktreeId }
     }
-    return { kind: 'outage', project: null, outages }
+    return { kind: 'outage', project: null, outages, worktreeId }
   }
 
   /** The projects and worktrees of the machine `server`, whatever is selected in Orca. The projects
@@ -420,6 +421,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   async function loadTasks({ filterId, ...request }: { filterId?: string } & Omit<PageRequest, 'filter'>): Promise<TaskList> {
     let project: ProjectRef | null = null
     const lost: ServerOutage[] = []
+    let selectedId = ''
     try {
       const active = await activeProject()
       project = active.project
@@ -434,6 +436,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       const asRun = filterAsRun(filter, tracker, settings)
       if (!asRun.ok) return { kind: 'error', project, message: asRun.message, needsTrackerKey: true }
       const { server } = project
+      selectedId = active.state?.selectedId ?? ''
       // Noted here because a provider can reword the failure of a query, which drops its code.
       const run: RunCli = (tool, args, options) =>
         active.run(tool, args, options).catch((error: unknown) => {
@@ -456,7 +459,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       }
     } catch (error) {
       if (error instanceof OutageError) return outageAnswer(error)
-      if (lost.length > 0) return { kind: 'outage', project, outages: [lost[0]] }
+      if (lost.length > 0) return { kind: 'outage', project, outages: [lost[0]], worktreeId: selectedId }
       if (error instanceof FilterError) return { kind: 'error', project, message: error.message, filterId: error.filterId }
       return { kind: 'error', project, message: messageOf(error) }
     }
@@ -655,7 +658,7 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     try {
       const { selectedId, worktrees, server } = await readSelection()
       const selected = findWorktree(worktrees, selectedId)
-      return { projectId: selected?.projectId ?? null, setup: selected ? setupOf(selected) : null, ...(server ? { server: server.id } : {}) }
+      return { projectId: selected?.projectId ?? null, setup: selected ? setupOf(selected) : null, ...(server && selectedId ? { server: server.id, worktreeId: selectedId } : {}) }
     } catch (error) {
       if (error instanceof OutageError) return outageAnswer(error)
       return { kind: 'error', message: messageOf(error) }

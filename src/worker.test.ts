@@ -2562,10 +2562,10 @@ test('with a local worktree selected, no server is asked nor looked for, and the
 test('project.active follows the selection between this machine and a server, and between the two copies of one repository', async () => {
   let focused = 's1::/srv/web'
   const { worker, answer } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => focused })
-  const onStudio = { projectId: 'github:acme/web', setup: 'setup-studio', server: STUDIO.id }
+  const onStudio = { projectId: 'github:acme/web', setup: 'setup-studio', server: STUDIO.id, worktreeId: 's1::/srv/web' }
   assert.deepEqual(await worker.request('project.active', {}), onStudio)
   focused = 's2::/srv/api'
-  assert.deepEqual(await worker.request('project.active', {}), { projectId: 'github:acme/api', setup: 'setup-api', server: STUDIO.id })
+  assert.deepEqual(await worker.request('project.active', {}), { projectId: 'github:acme/api', setup: 'setup-api', server: STUDIO.id, worktreeId: 's2::/srv/api' })
   // This machine's copy of web: the same project id, with no server.
   answer(ORCA_OK)
   assert.deepEqual(await worker.request('project.active', {}), { projectId: 'github:acme/web', setup: 'worktree:r1::/src/web' })
@@ -2636,23 +2636,24 @@ test("an outage of the selected worktree's server is its own kind of answer, wit
   assert.equal((await worker.request('tasks.load', {})).kind, 'ready')
   focused = 's1::/srv/web'
   const outages = [{ server: STUDIO, cause: 'unreachable', reason: OFF_REASON }]
+  const web = { kind: 'outage', project: webOnStudio, outages, worktreeId: 's1::/srv/web' }
   // Never seen: no project of another machine is shown in its place.
   answer(pairedWith(STUDIO), { [STUDIO.id]: failingWith(OFF) })
-  assert.deepEqual(await worker.request('tasks.load', {}), { kind: 'outage', project: null, outages })
-  assert.deepEqual(await worker.request('project.active', {}), { kind: 'outage', project: null, outages })
+  assert.deepEqual(await worker.request('tasks.load', {}), { ...web, project: null })
+  assert.deepEqual(await worker.request('project.active', {}), { ...web, project: null })
 
   answer(pairedWith(STUDIO), { [STUDIO.id]: STUDIO_ORCA })
   assert.equal((await worker.request('tasks.load', {})).kind, 'ready')
   answer(pairedWith(STUDIO), { [STUDIO.id]: failingWith(OFF) })
-  assert.deepEqual(await worker.request('tasks.load', {}), { kind: 'outage', project: webOnStudio, outages })
-  assert.deepEqual(await worker.request('project.active', {}), { kind: 'outage', project: webOnStudio, outages })
+  assert.deepEqual(await worker.request('tasks.load', {}), web)
+  assert.deepEqual(await worker.request('project.active', {}), web)
   // The server's other worktrees were listed with it, though none was selected yet.
   focused = 's1::/srv/web-42'
-  assert.deepEqual(await worker.request('project.active', {}), { kind: 'outage', project: webOnStudio, outages })
+  assert.deepEqual(await worker.request('project.active', {}), { ...web, worktreeId: focused })
   focused = 's2::/srv/api'
-  assert.deepEqual(await worker.request('project.active', {}), { kind: 'outage', project: { id: 'github:acme/api', name: 'api', repo: 'acme/api', server: STUDIO }, outages })
+  assert.deepEqual(await worker.request('project.active', {}), { kind: 'outage', project: { id: 'github:acme/api', name: 'api', repo: 'acme/api', server: STUDIO }, outages, worktreeId: focused })
   focused = 's9::/srv/new'
-  assert.deepEqual(await worker.request('project.active', {}), { kind: 'outage', project: null, outages })
+  assert.deepEqual(await worker.request('project.active', {}), { ...web, project: null, worktreeId: focused })
 
   focused = 's1::/srv/web'
   answer(pairedWith(STUDIO), { [STUDIO.id]: STUDIO_ORCA })
@@ -2670,11 +2671,23 @@ test('an outage says whether the server is off, its Orca or this one is too old,
   ]
   for (const [error, cause] of cases) {
     const { worker } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: failingWith(error) }, focused: () => 's1::/srv/web' })
-    const outage = { kind: 'outage', project: null, outages: [{ server: STUDIO, cause, reason: error.message }] }
+    const outage = { kind: 'outage', project: null, outages: [{ server: STUDIO, cause, reason: error.message }], worktreeId: 's1::/srv/web' }
     assert.deepEqual(await worker.request('tasks.load', {}), outage, cause)
     assert.deepEqual(await worker.request('project.active', {}), outage, cause)
     assert.deepEqual(worker.logs, [], cause)
   }
+})
+
+test('an outage names the server as Orca named it on the last load, though it was found under another name', async () => {
+  const { worker, answer } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
+  await worker.request('tasks.load', {})
+  const renamed = { id: STUDIO.id, name: 'studio' }
+  answer(pairedWith(renamed))
+  await worker.request('tasks.load', {})
+  answer(pairedWith(renamed), { [STUDIO.id]: failingWith(OFF) })
+  const active = await worker.request('project.active', {})
+  assert.ok('kind' in active && active.kind === 'outage')
+  assert.deepEqual([active.project?.server, active.outages[0].server], [renamed, renamed])
 })
 
 test("a selected worktree on no server that answered names every server that didn't, and only those", async () => {
@@ -2692,7 +2705,7 @@ test("a server lost once its worktrees were read, or while its tracker is asked,
     const { worker } = await start(pairedWith(STUDIO), { storage, servers: { [STUDIO.id]: { ...STUDIO_ORCA, ...there } }, focused: () => 's1::/srv/web' })
     return worker.request('tasks.load', {})
   }
-  const outage = (cause: string, reason: string) => ({ kind: 'outage', project: webOnStudio, outages: [{ server: STUDIO, cause, reason }] })
+  const outage = (cause: string, reason: string) => ({ kind: 'outage', project: webOnStudio, outages: [{ server: STUDIO, cause, reason }], worktreeId: 's1::/srv/web' })
   assert.deepEqual(await ask({ 'orca worktree ps': OFF }), { ...outage('unreachable', OFF_REASON), project: null })
   assert.deepEqual(await ask({ 'orca jira search': OFF }, jiraSettings()), outage('unreachable', OFF_REASON))
   assert.deepEqual(await ask({ 'orca jira search': SERVER_TOO_OLD }, jiraSettings()), outage('server-too-old', SERVER_TOO_OLD.message))
@@ -3052,7 +3065,7 @@ test('the same server paired twice, so two have the selected worktree, gives the
     'orca worktree list': () => (asked++ === 0 ? new Promise<string>((resolve) => (answerAttic = resolve)) : STUDIO_ORCA['orca worktree list'])
   }
   const { worker } = await start(pairedWith(ATTIC, STUDIO), { servers: { [ATTIC.id]: slow, [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
-  const active = { projectId: 'github:acme/web', setup: 'setup-studio', server: STUDIO.id }
+  const active = { projectId: 'github:acme/web', setup: 'setup-studio', server: STUDIO.id, worktreeId: 's1::/srv/web' }
   assert.deepEqual(await worker.request('project.active', {}), active)
   answerAttic(STUDIO_ORCA['orca worktree list'])
   await new Promise<void>((resolve) => setImmediate(resolve))

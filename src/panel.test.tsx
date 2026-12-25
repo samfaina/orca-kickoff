@@ -8118,15 +8118,17 @@ test("Project settings saved for a server's project are there after reopening th
   assert.deepEqual(optionLabels(reopened, 'Site'), ['Default site', 'Studio site'])
 })
 
+const OUTAGE_REASON = 'orca failed: Could not connect to the remote Orca runtime.'
+
 /** What the worker answers while studio is off, for the project `project` of its, or null when it
- *  never listed the selected worktree. */
+ *  doesn't know the selected worktree's. */
 const outageOf = (project: ProjectRef | null, fields: Partial<ServerOutage> = {}): Outage => ({
   kind: 'outage',
   project,
-  outages: [{ server: STUDIO, cause: 'unreachable', reason: 'orca failed: Could not connect to the remote Orca runtime.', ...fields }]
+  outages: [{ server: STUDIO, cause: 'unreachable', reason: OUTAGE_REASON, ...fields }],
+  worktreeId: 's1::/srv/web'
 })
 
-const OUTAGE_REASON = 'orca failed: Could not connect to the remote Orca runtime.'
 const outageWarning = { type: 'Text', text: `Can't reach ${STUDIO.name}, so Start and Run here are off. ${OUTAGE_REASON}` }
 const outageError = { type: 'Text', text: `Can't reach ${STUDIO.name}. ${OUTAGE_REASON}` }
 const tryAgain = { type: 'Button', text: 'Try again' }
@@ -8216,7 +8218,7 @@ test("an outage of several servers names each, and one with an Orca that is too 
     { server: { id: 'env-attic', name: 'attic' }, cause: 'client-too-old', reason: 'orca failed: Client protocol 1.' },
     { server: { id: 'env-barn', name: 'barn' }, cause: 'failed', reason: 'orca failed: Something else.' }
   ]
-  const { view } = await showWith({ 'tasks.load': { kind: 'outage', project: null, outages } })
+  const { view } = await showWith({ 'tasks.load': { kind: 'outage', project: null, outages, worktreeId: 's1::/srv/web' } })
   for (const text of [
     `The Orca on ${STUDIO.name} is too old for this machine's Kickoff. Update Orca on that server.`,
     "This machine's Orca is too old for the one on attic. Update Orca on this machine.",
@@ -8360,4 +8362,91 @@ test('a Start under way when the server is lost keeps its spinner', async () => 
   await view.press({ type: 'IconButton', label: 'Reload tasks' })
   assert.ok(view.find(outageWarning))
   assert.ok(view.find({ type: 'Spinner', label: 'Starting #1' }))
+})
+
+test('a project of this machine selected with no event shows at once, though an earlier check still waits for the server that is off', async () => {
+  await withIntervals(async ({ tick }) => {
+    const late = held()
+    let project: ProjectRef = webOnStudio
+    let checks = 0
+    const { view } = await showWith({
+      'tasks.load': () => ready([task(project.server ? '#9' : '#1')], { project }),
+      'project.active': async () => {
+        if (checks++ > 0) return { projectId: web.id, setup: SETUP }
+        await late.released
+        return outageOf(webOnStudio)
+      }
+    })
+    const waiting = tick(view)
+    await until(() => checks === 1, 'checked')
+    project = web
+    const next = tick(view)
+    await drawn(view, { type: 'Link', text: '#1' })
+    late.release()
+    await Promise.all([waiting, next])
+    assert.deepEqual(keysShown(view, ['#1', '#9']), ['#1'])
+    assert.equal(view.find(outageWarning), null)
+    assert.equal(view.find(outageError), null)
+  })
+})
+
+test('a project of this machine is checked once at a time, however long a check takes', async () => {
+  await withIntervals(async ({ tick }) => {
+    const late = held()
+    let checks = 0
+    const { view } = await showWith({
+      'tasks.load': ready([task('#1')]),
+      'project.active': async () => {
+        checks++
+        await late.released
+        return { projectId: web.id, setup: SETUP }
+      }
+    })
+    const ticks = [tick(view), tick(view), tick(view)]
+    await until(() => checks > 0, 'checked')
+    await turn()
+    assert.equal(checks, 1)
+    late.release()
+    await Promise.all(ticks)
+  })
+})
+
+test("a server lost again while it comes back is asked on every check that reaches it", async () => {
+  await withIntervals(async ({ tick }) => {
+    let loads = 0
+    let off = true
+    const { view } = await showOnStudio({ 'tasks.load': () => (loads++, off ? outageOf(webOnStudio) : ready([task('#1')], { project: webOnStudio })) })
+    await tick(view)
+    await tick(view)
+    assert.equal(loads, 3)
+    off = false
+    await tick(view)
+    assert.deepEqual(keysShown(view, ['#1']), ['#1'])
+  })
+})
+
+test("a worker that restarted, and so doesn't know the project, still keeps the tasks while the same worktree is selected, and only then", async () => {
+  await withIntervals(async ({ tick }) => {
+    for (const worktreeId of ['s1::/srv/web', 's2::/srv/api']) {
+      let off = false
+      const attic: ServerOutage = { server: { id: 'env-attic', name: 'attic' }, cause: 'unreachable', reason: OUTAGE_REASON }
+      const outage = outageOf(null)
+      const { view } = await showOnStudio({
+        'tasks.load': ready([task('#1')], { project: webOnStudio }),
+        'project.active': () =>
+          off
+            ? { ...outage, outages: [attic, ...outage.outages], worktreeId }
+            : { projectId: web.id, setup: 'setup-studio', server: STUDIO.id, worktreeId: 's1::/srv/web' }
+      })
+      await tick(view)
+      off = true
+      await tick(view)
+      const same = worktreeId === 's1::/srv/web'
+      assert.deepEqual(keysShown(view, ['#1']), same ? ['#1'] : [], worktreeId)
+      assert.equal(view.find(outageWarning) !== null, same, worktreeId)
+      // The worktree is studio's, so the other server says nothing.
+      assert.equal(view.find({ type: 'Text', text: /attic/ }) === null, same, worktreeId)
+      await view.unmount()
+    }
+  })
 })

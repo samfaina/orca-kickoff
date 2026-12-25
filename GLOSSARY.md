@@ -144,6 +144,10 @@ _Avoid_: Host (several setups can share one), checkout, repo
 Another machine's Orca that this machine's Orca is connected to, so that its projects and worktrees appear in this Orca's sidebar while their files and agents stay on that machine.
 _Avoid_: Remote host, SSH host (its worktrees belong to this machine's Orca), environment (the Orca CLI's word for it)
 
+**Outage**:
+A paired server that gives no answer about its projects and worktrees while one of them is selected: it is off, its Orca is closed or too old, or it can't be reached. A tracker that fails on a server that answers is not one.
+_Avoid_: Disconnection, server error
+
 **Project settings**:
 What Kickoff keeps for one project: its tracker and how the provider reads it (such as the Jira site, or the Linear workspace when Orca is connected to more than one), its Jira project key, its Linear team key, its own filters, its own prompt templates with the default template, and whether it uses its own branch settings or the global ones, with its own when it has them. Global filters, prompt templates and branch settings are not part of any one project's settings.
 _Avoid_: Settings, Kickoff settings, plugin settings, config

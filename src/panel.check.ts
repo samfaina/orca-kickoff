@@ -326,7 +326,8 @@ const SERVERS_OUT: Outage = {
   outages: [
     { server: { id: 'env-studio', name: 'studio.example.com:6768' }, cause: 'unreachable', reason: 'orca failed: Could not connect to the remote Orca runtime.' },
     { server: { id: 'env-attic', name: 'attic' }, cause: 'server-too-old', reason: 'orca failed: The selected Orca server is too old for this client.' }
-  ]
+  ],
+  worktreeId: 's1::/srv/web'
 }
 /** What the worker answers when the second query of the filter "Board" is invalid. */
 const SECOND_JQL_INVALID = "Board: JQL query 2 failed: twg failed: The value 'WEB' does not exist for the field 'project'."

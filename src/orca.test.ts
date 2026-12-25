@@ -276,7 +276,7 @@ test('an answer from worktree create is checked for errors', () => {
   )
 })
 
-test("a server's outage says which Orca is too old, or that the server can't be reached, by Orca's code and not its words", () => {
+test("a server's outage says which Orca is too old, or that the server can't be reached", () => {
   const studio = { id: 'env-studio', name: 'studio' }
   const failure = (message: string, code: string | null, timedOut = false) => new CliError(message, timedOut, code)
   const cases = [
