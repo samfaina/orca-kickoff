@@ -1,6 +1,6 @@
 import { afterEach, assert, hostError, mockHost, mount as mountUntracked, test, type MockHost, type MockRequests, type TestPanel, type TestQuery, type TreeSnapshot } from 'orca/testing'
 import type { JsonValue } from 'orca'
-import type { AgentChoice, AgentsResult, ModelsResult, ProjectRef, SetupAgentsResult, Task, TaskList, TaskWorktree } from './protocol'
+import type { AgentChoice, AgentsResult, JiraSitesResult, LinearChoicesResult, ModelsResult, ProjectRef, SetupAgentsResult, Task, TaskList, TaskWorktree } from './protocol'
 import * as panel from './panel'
 import { SAVE_DELAY_MS } from './settings-save'
 import { MAX_DESCRIPTION } from './template'
@@ -4606,7 +4606,7 @@ const jiraStored = (siteId: string, project: Record<string, JsonValue> = {}) => 
   }
 })
 
-const jiraReady = (tasks: Task[] = []) => ready(tasks, { provider: 'jira-orca', filterId: 'tasks' })
+const jiraReady = (tasks: Task[] = [], fields: Partial<Extract<TaskList, { kind: 'ready' }>> = {}) => ready(tasks, { provider: 'jira-orca', filterId: 'tasks', ...fields })
 
 test("the site saves itself, keeping the other providers' settings, and lists the tasks", async () => {
   let loads = 0
@@ -7675,6 +7675,9 @@ const STUDIO = { id: 'env-studio', name: 'studio.example.com:6768' }
 /** The web project's copy on the paired server studio: the same Orca project id as `web`. */
 const webOnStudio = { ...web, server: STUDIO }
 
+/** Changes the worktree selected in Orca, as its `workspace.changed` says. */
+const changeWorktree = (view: TestPanel) => view.emit('workspace.changed', { context: { branch: 'main', displayName: 'web', terminals: [] } })
+
 /** #42 started on the server, in the setup `setup-studio`. */
 const studio42 = { '#42': { worktreeId: 's1::/srv/web-42', name: 'studio-42', agent: 'codex', setup: 'setup-studio' } }
 
@@ -7842,7 +7845,7 @@ test('changing to the copy of a project on another machine closes the filter edi
   await view.press({ type: 'IconButton', label: 'Edit filter' })
   assert.ok(view.find({ type: 'Heading', text: 'Edit filter' }))
   project = webOnStudio
-  await view.emit('workspace.changed', { context: { branch: 'main', displayName: 'web', terminals: [] } })
+  await changeWorktree(view)
   assert.equal(view.find({ type: 'Heading', text: 'Edit filter' }), null)
   assert.ok(view.find({ type: 'Badge', text: STUDIO.name }))
 })
@@ -7900,7 +7903,7 @@ test("while a server's agents are read, its cards don't offer the ones of the ma
   })
   assert.equal(view.find({ type: 'Collapsible', testId: 'summary:#1' })?.label, 'Orca default (Claude)')
   project = webOnStudio
-  const changed = view.emit('workspace.changed', { context: { branch: 'main', displayName: 'web', terminals: [] } })
+  const changed = changeWorktree(view)
   await drawn(view, { type: 'Link', text: '#9' })
   const summary = view.find({ type: 'Collapsible', testId: 'summary:#9' })
   agents.release()
@@ -7918,7 +7921,7 @@ test("a Start under way here, its end and its error stay off the card of the sam
   })
   const changeTo = async (next: ProjectRef) => {
     project = next
-    await view.emit('workspace.changed', { context: { branch: 'main', displayName: 'web', terminals: [] } })
+    await changeWorktree(view)
   }
   const spinner = { type: 'Spinner', label: 'Starting #42' }
   assert.ok(view.find(spinner))
@@ -7980,4 +7983,137 @@ test('a Load more that fails for the copy of the project on another machine load
   await view.press({ type: 'Button', text: /· Load more$/ })
   assert.equal(view.find({ type: 'Text', text: /gh failed there/ }), null)
   assert.deepEqual(keysShown(view, ['#1', '#9']), ['#9'])
+})
+
+/** The Jira sites and the Linear choices of studio's connections. */
+const STUDIO_SITES = { kind: 'ready' as const, sites: [{ id: 'site-9', name: 'Studio site' }] }
+const STUDIO_CHOICES = { kind: 'ready' as const, teams: [{ key: 'OPS', name: 'Operations' }], projects: [{ id: 'pr-9', name: 'Servers' }], workspaces: [{ id: 'ws-8', name: 'Initech' }, { id: 'ws-9', name: 'Umbrella' }] }
+
+test("the Jira sites offered are those of the machine the project is on, asked for again when it changes", async () => {
+  const asked: unknown[] = []
+  let project: ProjectRef = web
+  const { view } = await showWith(
+    { 'tasks.load': () => jiraReady([], { project }), 'jira.sites': (input) => (asked.push(input), input.server === undefined ? SITES : STUDIO_SITES) },
+    jiraStored('')
+  )
+  const sites = async () => {
+    await view.press(gear)
+    return optionLabels(view, 'Site')
+  }
+  assert.deepEqual(await sites(), ['Default site', 'Example', 'Other'])
+  project = webOnStudio
+  await changeWorktree(view)
+  assert.deepEqual(await sites(), ['Default site', 'Studio site'])
+  await changeWorktree(view)
+  project = web
+  await changeWorktree(view)
+  assert.deepEqual(await sites(), ['Default site', 'Example', 'Other'])
+  assert.deepEqual(asked, [{}, { server: STUDIO.id }, {}])
+})
+
+test("the Linear workspaces, teams, projects, states and labels offered are those of the machine the project is on, asked for again when it changes", async () => {
+  const asked: unknown[] = []
+  let project: ProjectRef = web
+  const here = choicesWithWorkspaces(TWO_WORKSPACES).answer
+  const { view } = await showLinearFilters(linearStored({ filters: { linear: [{ ...assignedFilter, queries: [linearQuery({ team: 'ENG' })] }] } }), {
+    'tasks.load': () => ready([eng12], { provider: 'linear-orca', filterId: 'assigned', project }),
+    'linear.choices': (input) => {
+      asked.push(input)
+      if (input.server === undefined) return here(input)
+      return input.team ? { ...STUDIO_CHOICES, states: ['Paged'], labels: ['Outage'] } : STUDIO_CHOICES
+    }
+  })
+  const offered = async () => {
+    await view.press(gear)
+    const settings = [optionLabels(view, 'Workspace').slice(1), optionLabels(view, 'Linear team key').slice(1)]
+    await view.press(done)
+    await view.press({ type: 'IconButton', label: 'Edit filter' })
+    return [...settings, linearOptions(view, 'project').slice(1), linearOptions(view, 'state').slice(1), linearOptions(view, 'label').slice(1)]
+  }
+  const local = [['Acme', 'Globex'], ['Engineering (ENG)', 'Design (DES)'], ['Dark mode', 'Onboarding'], ['Backlog', 'In Progress', 'Done'], ['Bug', 'Feature']]
+  const requests = (server: { server?: string }) => [{ workspaceId: '', ...server }, { workspaceId: '', team: 'ENG', ...server }]
+  assert.deepEqual(await offered(), local)
+  assert.deepEqual(asked.splice(0), requests({}))
+  project = webOnStudio
+  await changeWorktree(view)
+  assert.deepEqual(await offered(), [['Initech', 'Umbrella'], ['Operations (OPS)'], ['Servers'], ['Paged'], ['Outage']])
+  assert.deepEqual(asked.splice(0), requests({ server: STUDIO.id }))
+  project = web
+  await changeWorktree(view)
+  assert.deepEqual(await offered(), local)
+  assert.deepEqual(asked, requests({}))
+})
+
+test("an answer about one machine's sites or Linear choices that arrives once another machine's project is shown is dropped", async () => {
+  for (const jira of [true, false]) {
+    const late = held()
+    let project: ProjectRef = webOnStudio
+    const asked: (string | undefined)[] = []
+    /** Answers for studio at once, and for this machine only once `late` is released. */
+    const answer = async <T,>(server: string | undefined, here: T, there: T): Promise<T> => {
+      asked.push(server)
+      if (server === undefined) await late.released
+      return server === undefined ? here : there
+    }
+    const { view } = await showWith(
+      {
+        // A failed list opens Project settings by itself, which asks for both.
+        'tasks.load': () => ({ kind: 'error', project, message: 'Down.' }),
+        'jira.sites': ({ server }) => answer<JiraSitesResult>(server, SITES, STUDIO_SITES),
+        'linear.choices': ({ server }) => answer<LinearChoicesResult>(server, { ...LINEAR_CHOICES, workspaces: TWO_WORKSPACES }, STUDIO_CHOICES)
+      },
+      jira ? jiraStored('') : linearStored()
+    )
+    project = web
+    const toHere = changeWorktree(view)
+    await until(() => asked.length === 2, "asked for this machine's")
+    project = webOnStudio
+    const back = changeWorktree(view)
+    await until(() => asked.length === 3, "asked for studio's again")
+    late.release()
+    await Promise.all([toHere, back])
+    assert.deepEqual(asked, [STUDIO.id, undefined, STUDIO.id])
+    if (jira) assert.deepEqual(optionLabels(view, 'Site'), ['Default site', 'Studio site'])
+    else assert.deepEqual([optionLabels(view, 'Workspace').slice(1), optionLabels(view, 'Linear team key').slice(1)], [['Initech', 'Umbrella'], ['Operations (OPS)']])
+    await view.unmount()
+  }
+})
+
+test("Project settings and the filter editor say to connect Jira or Linear in the server's Orca, by its name, and to log twg in on this machine", async () => {
+  const orca = `${STUDIO.name}'s Orca`
+  const jira = await showWith({ 'tasks.load': jiraReady([], { project: webOnStudio }), 'jira.sites': { kind: 'ready', sites: [] } }, jiraStored(''))
+  await jira.view.press(gear)
+  assert.ok(jira.view.find({ type: 'Text', text: `Kickoff reads Jira through the connection saved in ${orca}. Connect Jira in the settings of ${orca} first if you haven't.` }))
+  await jira.view.unmount()
+
+  const linear = await showWith(
+    { 'tasks.load': ready([eng12], { provider: 'linear-orca', filterId: 'assigned', project: webOnStudio }), 'linear.choices': { kind: 'ready', teams: [], projects: [], workspaces: [] } },
+    linearStored({}, undefined, 'ws-9')
+  )
+  await linear.view.press(gear)
+  assert.ok(linear.view.find({ type: 'Text', text: `Kickoff reads Linear through the connection saved in ${orca}. Connect Linear in the settings of ${orca} first if you haven't.` }))
+  assert.ok(linear.view.find({ type: 'Text', text: `The workspace chosen isn't connected in ${orca}. Choose another one.` }))
+  await linear.view.press(done)
+  await linear.view.press({ type: 'IconButton', label: 'Edit filter' })
+  assert.ok(linear.view.find({ type: 'Text', text: `Linear lists no teams. Linear may not be connected: connect it in the settings of ${orca} (Settings › Integrations › Linear).` }))
+  await linear.view.unmount()
+
+  for (const [project, terminal] of [[webOnStudio, 'in a terminal on this machine first'], [web, 'in a terminal first']] as const) {
+    const twg = await showWith({ 'tasks.load': twgReady([twgTask('WEB-1')], { project }) }, twgStored({ site: '', profile: '' }))
+    await twg.view.press(gear)
+    assert.ok(twg.view.find({ type: 'Text', text: new RegExp(`Run \`twg login\` ${terminal} if you haven't`) }))
+    await twg.view.unmount()
+  }
+})
+
+test("Project settings saved for a server's project are there after reopening the panel, stored under the project's id as for this machine's copy", async () => {
+  const { view, host } = await showWith({ 'tasks.load': jiraReady([], { project: webOnStudio }), 'jira.sites': STUDIO_SITES }, jiraStored(''))
+  await view.press(gear)
+  await view.select({ type: 'Select', label: 'Site' }, 'site-9')
+  await view.unmount()
+  assert.deepEqual(host.data().storage.settings, jiraStored('site-9').settings)
+  const reopened = await mount(panel, { host })
+  await reopened.press(gear)
+  assert.equal(reopened.valueOf({ type: 'Select', label: 'Site' }), 'site-9')
+  assert.deepEqual(optionLabels(reopened, 'Site'), ['Default site', 'Studio site'])
 })

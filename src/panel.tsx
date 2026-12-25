@@ -76,6 +76,8 @@ import {
   listedFilter,
   machineKey,
   onMachine,
+  orcaOf,
+  orcaSettingsOf,
   ORCA_DEFAULT,
   orcaDefaultAgent,
   projectFilters,
@@ -336,17 +338,19 @@ const list = atom<TaskList | null>(null)
 const loading = atom(false)
 /** The Project settings of the listed project, as the person sees them. */
 const shownSettings = atom<ShownSettings | null>(null)
-/** The sites of Orca's Jira connection, asked for the first time they are needed. */
+/** The sites of the Jira connection of the machine shown (`shownServer`), asked for the first time
+ *  they are needed. */
 const jiraSites = atom<JiraSitesResult | 'loading' | null>(null)
-/** What the Linear query form offers for the workspace `workspaceId`, by team key: under '' the
- *  teams and Linear projects, with the workspaces connected, asked for when the filter editor opens
- *  on a Linear filter and while Project settings show a Linear project, and under
- *  a team's key the teams and its states and labels, asked for then for each team its queries name,
- *  and when a form's team changes. */
+/** What the Linear query form offers for the workspace `workspaceId` of the machine shown
+ *  (`shownServer`), by team key: under '' the teams and Linear projects, with the workspaces
+ *  connected, asked for when the filter editor opens on a Linear filter and while Project settings
+ *  show a Linear project, and under a team's key the teams and its states and labels, asked for then
+ *  for each team its queries name, and when a form's team changes. */
 const linearChoices = atom<{ workspaceId: string; answers: Record<string, ShownLinearChoices> } | null>(null)
-/** The Linear workspaces connected in Orca, as the last `linear.choices` with no team answered them,
- *  for Project settings' Workspace; kept while the choices of another workspace load. null until
- *  then. Their names are the Linear organisations': shown, never logged. */
+/** The Linear workspaces connected in the Orca of the machine shown (`shownServer`), as the last
+ *  `linear.choices` with no team answered them, for Project settings' Workspace; kept while the
+ *  choices of another workspace load. null until then. Their names are the Linear organisations':
+ *  shown, never logged. */
 const linearWorkspaces = atom<LinearWorkspace[] | null>(null)
 /** The agents Orca can start in each project host setup the cards launch in, and in the selected
  *  worktree's, as last answered: asked on each load of the list and each time Project settings
@@ -357,8 +361,9 @@ let agentsAsked = 0
 /** How many `agents.load` haven't answered yet: the poll and a worktree refresh don't ask again
  *  meanwhile. */
 let agentsUnanswered = 0
-/** The paired server whose agents and models are shown or being read, undefined for this machine. */
-let agentsServer: string | undefined
+/** The paired server whose agents, models, Jira sites and Linear choices are shown or being read,
+ *  undefined for this machine. Only `showMachine` changes it. */
+let shownServer: string | undefined
 /** The models of each agent in each project host setup, by `modelsKey`, as last answered, or
  *  `loading` until the first answer: asked lazily, for the agents the open template's and the
  *  cards' agent choices name where they launch (`loadChoiceModels`), and kept while the panel is
@@ -1065,7 +1070,7 @@ async function moveFilter(draft: FilterDraft, toGlobal: boolean): Promise<void> 
 /** The buttons that open the Prompt templates view: it opens on the shown project's default
  *  template, reading Orca's agents again for its Agent, since one may have been turned off in Orca. */
 function enterTemplates(origin: TemplatesOrigin): void {
-  void loadAgents(listedProject()?.server?.id)
+  void loadAgents()
   openTemplates(origin)
 }
 
@@ -1392,17 +1397,21 @@ function changeProviderConfig<K extends ProviderId>(id: K, changes: Partial<Requ
   changeSettings({ providers: { [id]: { ...providerConfig({ providers: current.providers }, id), ...changes } } })
 }
 
-/** Asks for the sites of Orca's Jira connection, unless they are being asked for or some are
- *  already listed: after a failure or with none connected, the person may have fixed it since. */
+/** Asks for the sites of the Jira connection of the machine shown, unless they are being asked for
+ *  or some are already listed: after a failure or with none connected, the person may have fixed it
+ *  since. An answer of a machine no longer shown is dropped. */
 async function loadJiraSites(): Promise<void> {
   const sites = read(jiraSites)
   if (sites === 'loading' || (sites?.kind === 'ready' && sites.sites.length > 0)) return
+  const server = shownServer
   set(jiraSites, 'loading')
+  let answer: JiraSitesResult
   try {
-    set(jiraSites, await plugin.request('jira.sites', {}))
+    answer = await plugin.request('jira.sites', ofShownServer())
   } catch (error) {
-    set(jiraSites, { kind: 'error', message: `Kickoff's worker didn't answer (${errorCode(error)}).` })
+    answer = { kind: 'error', message: `Kickoff's worker didn't answer (${errorCode(error)}).` }
   }
+  if (server === shownServer) set(jiraSites, answer)
 }
 
 /** Asks for what the Linear query form offers in the workspace `workspaceId`: its teams and Linear
@@ -1412,18 +1421,21 @@ async function loadJiraSites(): Promise<void> {
  *  listed: after a failure or with none listed, the person may have connected Linear since. A
  *  team's lists are asked for again each time, so a team chosen again shows its lists as they are
  *  now. The answers for another workspace are dropped when one for this one is asked for, and an
- *  answer for another workspace than the last one asked for is dropped. */
+ *  answer for another workspace than the last one asked for, or of a machine no longer shown, is
+ *  dropped. */
 async function loadLinearChoices(workspaceId: string, team = ''): Promise<void> {
   const current = read(linearChoices)
   const asked = current?.workspaceId === workspaceId ? current.answers[team] : undefined
   if (asked === 'loading' || (team === '' && asked?.kind === 'ready' && asked.teams.length > 0)) return
+  const server = shownServer
   set(linearChoices, { workspaceId, answers: { ...(current?.workspaceId === workspaceId ? current.answers : {}), [team]: 'loading' } })
   let answer: LinearChoicesResult
   try {
-    answer = await plugin.request('linear.choices', team === '' ? { workspaceId } : { workspaceId, team }, { timeoutMs: LINEAR_CHOICES_TIMEOUT_MS })
+    answer = await plugin.request('linear.choices', { workspaceId, ...(team === '' ? {} : { team }), ...ofShownServer() }, { timeoutMs: LINEAR_CHOICES_TIMEOUT_MS })
   } catch (error) {
     answer = { kind: 'error', message: `Kickoff's worker didn't answer (${errorCode(error)}).` }
   }
+  if (server !== shownServer) return
   // The workspaces connected are the same whichever workspace was asked for.
   if (answer.kind === 'ready' && answer.workspaces) set(linearWorkspaces, answer.workspaces)
   const latest = read(linearChoices)
@@ -1448,21 +1460,28 @@ function forgetAgents(): void {
   set(agentModels, {})
 }
 
-/** What a request about the machine whose agents are shown carries: its paired server, or nothing
- *  for this machine. */
-const ofAgentsServer = () => (agentsServer === undefined ? {} : { server: agentsServer })
+/** What a request about the machine shown carries: its paired server, or nothing for this machine. */
+const ofShownServer = () => (shownServer === undefined ? {} : { server: shownServer })
 
-/** Asks for the agents Orca can start on the paired server `server`, or on this machine without
- *  one, and keeps the last answer shown until the new one arrives, unless it was another machine's.
- *  A worker that doesn't answer counts as agents that can't be read. */
-async function loadAgents(server: string | undefined): Promise<void> {
-  if (server !== agentsServer) forgetAgents()
-  agentsServer = server
+/** Makes the paired server `server`, or this machine without one, the machine shown, and forgets
+ *  what was read on another: its agents, models, Jira sites and Linear choices. */
+function showMachine(server: string | undefined): void {
+  if (server === shownServer) return
+  shownServer = server
+  forgetAgents()
+  set(jiraSites, null)
+  set(linearChoices, null)
+  set(linearWorkspaces, null)
+}
+
+/** Asks for the agents Orca can start on the machine shown, and keeps the last answer shown until
+ *  the new one arrives. A worker that doesn't answer counts as agents that can't be read. */
+async function loadAgents(): Promise<void> {
   const mine = ++agentsAsked
   agentsUnanswered++
   let answer: SetupAgentsResult
   try {
-    answer = await plugin.request('agents.load', ofAgentsServer())
+    answer = await plugin.request('agents.load', ofShownServer())
   } catch (error) {
     answer = { kind: 'error', message: `Kickoff's worker didn't answer (${errorCode(error)}).` }
   } finally {
@@ -1486,7 +1505,7 @@ async function loadModels(setup: string, agent: string): Promise<void> {
   if (!(key in read(agentModels))) update(agentModels, (models) => ({ ...models, [key]: 'loading' as const }))
   let answer: ModelsResult
   try {
-    answer = await plugin.request('models.load', { agent, setup, ...ofAgentsServer() })
+    answer = await plugin.request('models.load', { agent, setup, ...ofShownServer() })
   } catch (error) {
     answer = { kind: 'error', message: `Kickoff's worker didn't answer (${errorCode(error)}).` }
   }
@@ -1529,7 +1548,7 @@ function loadAgentsWhenMissing(selected: string | null, worktrees: Record<string
   const shown = read(availableAgents)
   if (agentsUnanswered > 0 || shown?.kind !== 'ready') return
   const missing = (selected !== null && selected !== shown.selected) || Object.values(worktrees ?? {}).some((worktree) => !(worktree.setup in shown.setups))
-  if (missing) void loadAgents(agentsServer)
+  if (missing) void loadAgents()
 }
 
 /** Asks for Kickoff's version the first time Project settings opens, and keeps the answer while
@@ -1586,9 +1605,10 @@ async function load(reason: 'poll' | 'other' = 'other'): Promise<void> {
       // Storage unreadable: the settings stay hidden, and a Start reads them again for its template.
     }
     if (mine !== generation) return
+    showMachine(answer.project.server?.id)
     // The cards offer the agents of the setups they launch in, and a load after the poll saw the
     // active project change may find the selected worktree in another setup.
-    void loadAgents(answer.project.server?.id)
+    void loadAgents()
   }
   if (read(shownSettings)?.provider === 'jira-orca') void loadJiraSites()
   if (reason !== 'poll') lastPolledProject = undefined
@@ -2104,7 +2124,6 @@ export function setup(ctx: PanelContext): void {
   set(settingsChoice, 'auto')
   // An answer still on its way to the panel closed before is dropped.
   forgetAgents()
-  agentsServer = undefined
   viewStateFor = undefined
   set(fieldText, '')
   set(trackerSearch, null)
@@ -2536,6 +2555,7 @@ function TrackerFields({ shown }: { shown: ShownSettings }) {
  *  not found once the teams are read. A key chosen is stored and lists the tasks. */
 function LinearOrcaSettings({ providers, teamKey }: { providers: ProviderConfigs; teamKey: string }) {
   const { workspaceId } = providerConfig({ providers }, 'linear-orca')
+  const server = listedProject()?.server
   const connected = read(linearWorkspaces)
   const listed = connected !== null
   const missing = workspaceId !== '' && !(connected ?? []).some((workspace) => workspace.id === workspaceId)
@@ -2566,7 +2586,7 @@ function LinearOrcaSettings({ providers, teamKey }: { providers: ProviderConfigs
       ) : null}
       {listed && missing ? (
         <Text size="sm" tone="warning">
-          The workspace chosen isn't connected in Orca. Choose another one.
+          {`The workspace chosen isn't connected in ${orcaOf(server)}. Choose another one.`}
         </Text>
       ) : null}
       {failed !== null ? (
@@ -2575,7 +2595,7 @@ function LinearOrcaSettings({ providers, teamKey }: { providers: ProviderConfigs
         </Text>
       ) : null}
       <Text size="sm" muted>
-        Kickoff reads Linear through the connection saved in Orca. Connect Linear in Orca's settings first if you haven't.
+        {`Kickoff reads Linear through the connection saved in ${orcaOf(server)}. Connect Linear in ${orcaSettingsOf(server)} first if you haven't.`}
       </Text>
       <Stack gap="xs">
         <Select
@@ -2616,6 +2636,7 @@ function JiraProjectKeyField({ value }: { value: string }) {
 
 function JiraOrcaSettings({ providers }: { providers: ProviderConfigs }) {
   const config = providerConfig({ providers }, 'jira-orca')
+  const server = listedProject()?.server
   const sites = read(jiraSites)
   const answered = sites !== null && sites !== 'loading' ? sites : null
   const connected = answered?.kind === 'ready' ? answered.sites : []
@@ -2640,7 +2661,7 @@ function JiraOrcaSettings({ providers }: { providers: ProviderConfigs }) {
         </Text>
       ) : null}
       <Text size="sm" muted>
-        Kickoff reads Jira through the connection saved in Orca. Connect Jira in Orca's settings first if you haven't.
+        {`Kickoff reads Jira through the connection saved in ${orcaOf(server)}. Connect Jira in ${orcaSettingsOf(server)} first if you haven't.`}
       </Text>
     </Stack>
   )
@@ -2845,7 +2866,7 @@ function LinearChoicesNote({ answer }: { answer: ShownLinearChoices }) {
     <>
       {answer.teams.length === 0 ? (
         <Text size="sm" tone="warning">
-          Linear lists no teams. Linear may not be connected: connect it in Orca's settings (Settings › Integrations › Linear).
+          {`Linear lists no teams. Linear may not be connected: connect it in ${orcaSettingsOf(listedProject()?.server)} (Settings › Integrations › Linear).`}
         </Text>
       ) : null}
       {answer.projectsTruncated === true ? (
@@ -2947,6 +2968,7 @@ function FilterQueries({
 
 function JiraTwgSettings({ providers }: { providers: ProviderConfigs }) {
   const config = providerConfig({ providers }, 'jira-twg')
+  const onServer = listedProject()?.server !== undefined
   return (
     <Stack gap="sm">
       <Input
@@ -2964,7 +2986,7 @@ function JiraTwgSettings({ providers }: { providers: ProviderConfigs }) {
         onSubmit={loadKeepingSettingsOpen}
       />
       <Text size="sm" muted>
-        Kickoff reads Jira through the Teamwork Graph CLI. Run `twg login` in a terminal first if you haven't. Leave Site and Profile empty to use twg's defaults.
+        {`Kickoff reads Jira through the Teamwork Graph CLI. Run \`twg login\` in a terminal${onServer ? ' on this machine' : ''} first if you haven't. Leave Site and Profile empty to use twg's defaults.`}
       </Text>
     </Stack>
   )

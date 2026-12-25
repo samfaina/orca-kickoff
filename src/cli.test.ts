@@ -312,3 +312,35 @@ test("a run bound to a paired server adds --environment to orca commands and lea
   ])
   assert.deepEqual(list, ['worktree', 'list', '--json'])
 })
+
+test("bound to a paired server, gh or twg missing or logged out says it is this machine's, keeping its words and code; any other failure, and every one bound to this machine, is unchanged", async () => {
+  /** What `tool` fails with, bound to `server`, when its process fails with `failure`, or isn't there without one. */
+  const failureOf = async (tool: 'orca' | 'gh' | 'twg', failure: Record<string, unknown> | null, server: string | null) => {
+    const fail = () => {
+      throw Object.assign(new Error('Command failed'), { stdout: '', stderr: '', ...failure })
+    }
+    const error = await runOnMachine(createRunCli(mac, fakeExec(failure ? { [tool]: fail } : {}).exec), server)(tool, []).catch((thrown: unknown) => thrown)
+    assert.ok(error instanceof CliError)
+    return { message: error.message, code: error.code, timedOut: error.timedOut }
+  }
+  const twgError = (code: string) => ({ code: 77, stdout: JSON.stringify({ ok: false, error: { code, message: 'It failed.' } }) })
+  for (const [tool, failure] of [
+    ['gh', null],
+    ['gh', { code: 4, stderr: 'To get started with GitHub CLI, please run:  gh auth login' }],
+    ['gh', { code: 1, stderr: 'non-200 OK status code: 401 Unauthorized body: "{}"' }],
+    ['twg', null],
+    ['twg', twgError('AUTH_REQUIRED')]
+  ] as const) {
+    const here = await failureOf(tool, failure, null)
+    assert.ok(!here.message.includes('this machine'))
+    assert.deepEqual(await failureOf(tool, failure, 'env-studio'), { ...here, message: `Kickoff runs ${tool} on this machine, not on the server. ${here.message}` })
+  }
+  for (const [tool, failure] of [
+    ['gh', { code: 1, stderr: 'cannot use pull request search qualifiers' }],
+    ['twg', twgError('TWG_TOOL_EXECUTION_FAILED')],
+    ['twg', { killed: true }],
+    ['orca', null]
+  ] as const) {
+    assert.deepEqual(await failureOf(tool, failure, 'env-studio'), await failureOf(tool, failure, null))
+  }
+})

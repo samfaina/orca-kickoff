@@ -2689,6 +2689,74 @@ test("a server's project reads Jira and Linear through the server's Orca, and Ji
   assert.deepEqual(await lists(twg, {}, { 'twg jira workitem': JSON.stringify(issue) }), { keys: ['WEB-1'], trackerCommands: ['twg jira workitem'] })
 })
 
+test("jira.sites and linear.choices read the connection of the machine asked for, and log nothing", async () => {
+  const jira = (id: string, displayName: string) => wrap({ connected: true, sites: [{ id, displayName }] })
+  const linear = (key: string, workspace: string): Record<string, Answer> => ({
+    'orca linear team': linearTeamCommands({
+      list: linearTeamsOfWorkspaces([{ id: workspace, name: workspace, teams: [key] }]),
+      states: linearTeamStates(key, [{ name: `${key} state`, type: 'started' }]),
+      labels: linearTeamLabels(key, [`${key} label`])
+    }),
+    'orca linear project': linearProjects([{ id: `pr-${key}`, name: key }])
+  })
+  const { worker, calls } = await start(
+    { ...pairedWith(STUDIO), 'orca jira connection': jira('site-here', 'Here'), ...linear('ENG', 'Acme') },
+    { servers: { [STUDIO.id]: { ...STUDIO_ORCA, 'orca jira connection': jira('site-studio', 'Studio'), ...linear('OPS', 'Globex') } }, focused: () => 's1::/srv/web' }
+  )
+  for (const { server, site, key, workspace } of [
+    { server: STUDIO.id, site: { id: 'site-studio', name: 'Studio' }, key: 'OPS', workspace: 'Globex' },
+    { server: undefined, site: { id: 'site-here', name: 'Here' }, key: 'ENG', workspace: 'Acme' }
+  ]) {
+    const on = server === undefined ? {} : { server }
+    const teams = [{ key, name: `Team ${key}` }]
+    assert.deepEqual(await worker.request('jira.sites', on), { kind: 'ready', sites: [site] })
+    assert.deepEqual(await worker.request('linear.choices', { workspaceId: '', ...on }), {
+      kind: 'ready',
+      teams,
+      projects: [{ id: `pr-${key}`, name: key }],
+      workspaces: [{ id: workspace, name: workspace }]
+    })
+    assert.deepEqual(await worker.request('linear.choices', { workspaceId: '', team: key, ...on }), { kind: 'ready', teams, states: [`${key} state`], labels: [`${key} label`] })
+    const asked = calls.splice(0)
+    assert.equal(asked.length, 7)
+    assert.ok(asked.every((call) => serverOf(call.args) === (server ?? null)))
+  }
+  assert.deepEqual(worker.logs, [])
+})
+
+test("a server's project whose tracker needs a login says where it is missing: gh's and twg's on this machine, Jira's and Linear's in the server's Orca, by its name, and logs nothing", async () => {
+  const orcaError = (code: string, message: string) => new CliError(`orca failed: ${message}`, false, code)
+  const noSite = { 'orca jira search': orcaError('invalid_argument', 'No matching connected Jira site. Check orca jira connection and Orca Jira settings.') }
+  const noGh = new CliError(cliFailureMessage('gh', { kind: 'not-found' }), false, null, true)
+  const noTwgLogin = new CliError('twg failed: authentication required.', false, 'AUTH_REQUIRED', true)
+  const cases: { storage: Record<string, JsonValue>; here?: Record<string, Answer>; there?: Record<string, Answer>; message: string }[] = [
+    { storage: {}, here: { 'gh issue list': noGh }, message: `Kickoff runs gh on this machine, not on the server. ${noGh.message}` },
+    { storage: twgSettings([mine]), here: { 'twg jira workitem': noTwgLogin }, message: `Kickoff runs twg on this machine, not on the server. ${noTwgLogin.message}` },
+    { storage: jiraSettings(), there: noSite, message: `Jira isn't connected in ${STUDIO.name}'s Orca. Connect Jira in the settings of ${STUDIO.name}'s Orca, then reload the tasks.` },
+    {
+      storage: jiraSettings('site-9'),
+      there: noSite,
+      message: `The Jira site chosen in Project settings isn't connected in ${STUDIO.name}'s Orca. Choose another site in Project settings, or connect it in the settings of ${STUDIO.name}'s Orca.`
+    },
+    {
+      storage: linearSettings(),
+      there: { 'orca linear list-issues': orcaError('linear_not_connected', 'Linear is not signed in on this computer.') },
+      message: `Linear isn't connected in ${STUDIO.name}'s Orca. Connect Linear in the settings of ${STUDIO.name}'s Orca (Settings › Integrations › Linear), then reload the tasks.`
+    },
+    {
+      storage: linearSettings({ providers: { 'linear-orca': { workspaceId: 'ws-9' } } }),
+      there: { 'orca linear list-issues': orcaError('linear_invalid_workspace', 'Unknown Linear workspace ws-9.') },
+      message: `The Linear workspace chosen in Project settings isn't connected in ${STUDIO.name}'s Orca. Choose another workspace in Project settings, or connect it in the settings of ${STUDIO.name}'s Orca (Settings › Integrations › Linear).`
+    }
+  ]
+  for (const { storage, here = {}, there = {}, message } of cases) {
+    const { worker } = await start({ ...pairedWith(STUDIO), ...here }, { storage, servers: { [STUDIO.id]: { ...STUDIO_ORCA, ...there } }, focused: () => 's1::/srv/web' })
+    // It names no filter: the filter editor doesn't open for a login.
+    assert.deepEqual(await worker.request('tasks.load', {}), { kind: 'error', project: { id: 'github:acme/web', name: 'web', repo: 'acme/web', server: STUDIO }, message })
+    assert.deepEqual(worker.logs, [])
+  }
+})
+
 const issue7: Task = { ...issue42, key: '#7', url: 'https://github.com/acme/web/issues/7' }
 
 /** A Start of #7, not started on either machine, on the copy of web on studio. */
