@@ -141,14 +141,17 @@ import {
   type TemplateWrite
 } from './template'
 
-/** Orca queries and the tracker can take up to about 65 s together. */
-const LOAD_TIMEOUT_MS = 90_000
+/** On a paired server, `tasks.load` waits for this machine's Orca queries, then the server's worktrees,
+ *  then its projects, at most 20 s each in a row, and then for the tracker, at most 45 s: about 105 s.
+ *  Orca allows no more than these 120 s. */
+const LOAD_TIMEOUT_MS = 120_000
 /** `task.start` answers after its quick checks: the Orca queries for the projects and worktrees, run
  *  together, then `orca agent installed` with `orca agent models`, at most 20 s each in a row. The create goes on in the worker, which posts
  *  `start.ended` when it ends. */
 const START_TIMEOUT_MS = 60_000
-/** `task.runHere` waits for four Orca queries, run together, then the launch, which Orca answers
- *  in under a second: two calls of at most 20 s each in a row. */
+/** `task.runHere` waits for the Orca queries for the projects and worktrees, run together, then
+ *  `orca agent installed` with `orca agent models`, at most 20 s each in a row, then for the launch
+ *  and, on this machine, for showing the agent, which Orca answers in under a second. */
 const RUN_HERE_TIMEOUT_MS = 60_000
 /** `linear.choices` waits for Orca's Linear lists, run together: up to the worker's 30 s for the
  *  Linear projects (`LINEAR_PROJECT_LIST_TIMEOUT_MS`), so the panel waits longer than that. */
