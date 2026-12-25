@@ -72,6 +72,9 @@ type StartOptions = {
   /** The id of the workspace focused in Orca's window, as `workspace.readContext` gives it; null for none. */
   focused?: () => string | null
   now?: () => number
+  /** The pause between two looks at whether the selection moved while a paired server doesn't
+   *  answer. By default it never ends: only a test about it moves the selection meanwhile. */
+  pause?: () => Promise<void>
   /** Makes `orca.panels.post` throw this, as a post Orca refuses would. */
   postThrows?: Error
   /** The file URL of the worker, as `import.meta.url` gives it. */
@@ -103,7 +106,7 @@ function withFailingPost(orca: OrcaWorkerApi, error: Error): OrcaWorkerApi {
 }
 
 async function start(answers: Record<string, Answer>, options: StartOptions = {}) {
-  const { storage = {}, now = Date.now, postThrows, workerUrl = DEVELOPMENT_WORKER, files = {}, servers = {}, focused = () => null } = options
+  const { storage = {}, now = Date.now, pause = () => new Promise<void>(() => {}), postThrows, workerUrl = DEVELOPMENT_WORKER, files = {}, servers = {}, focused = () => null } = options
   const readContext = () => {
     const workspaceId = focused()
     return workspaceId === null ? null : { workspaceId, branch: 'main', displayName: 'main', terminals: [] }
@@ -117,6 +120,7 @@ async function start(answers: Record<string, Answer>, options: StartOptions = {}
         activateWith(postThrows ? withFailingPost(orca, postThrows) : orca, {
           run: (...args) => run(...args),
           now,
+          pause,
           workerUrl,
           readFile: fakeReadFile(files)
         })
@@ -2016,7 +2020,7 @@ async function until(done: () => boolean): Promise<void> {
   for (let tick = 0; tick < 500 && !done(); tick++) await new Promise((resolve) => setTimeout(resolve, 1))
 }
 
-/** A `worktree create` that answers only when the test calls `finish` or `fail`. */
+/** A command, such as `worktree create`, that answers only when the test calls `finish` or `fail`. */
 function slowCreate() {
   const create = { finish: (_stdout: string) => {}, fail: (_error: Error) => {} }
   const answer = () =>
@@ -2698,6 +2702,60 @@ test("a selected worktree on no server that answered names every server that did
   assert.ok(list.kind === 'outage')
   assert.equal(list.project, null)
   assert.deepEqual(list.outages.map(({ server, cause }) => [server, cause]), [[ATTIC, 'server-too-old'], [BARN, 'unreachable']])
+})
+
+test('a worktree selected while a paired server that is off holds the answer up is answered for at once, and the server that fails later changes nothing', async () => {
+  for (const request of ['tasks.load', 'project.active'] as const) {
+    for (const to of ['this machine', 'another server'] as const) {
+      const { create: off, answer: held } = slowCreate()
+      let focused = 's1::/srv/web'
+      const servers = { [STUDIO.id]: { ...STUDIO_ORCA, 'orca worktree list': held }, [ATTIC.id]: STUDIO_ORCA }
+      const { worker, calls, answer } = await start(pairedWith(STUDIO), { servers, focused: () => focused, pause: () => new Promise((resolve) => setTimeout(resolve, 1)) })
+      const asked = worker.request(request, {})
+      await until(() => calls.some((call) => serverOf(call.args) === STUDIO.id))
+      if (to === 'this machine') {
+        focused = 'identity:web'
+        answer({ ...ORCA_OK, 'gh issue list': GH_ISSUES })
+      } else {
+        focused = 's2::/srv/api'
+        answer(pairedWith(ATTIC))
+      }
+      const name = `${request}, to ${to}`
+      let answered = false
+      void asked.then(() => (answered = true))
+      await until(() => answered)
+      assert.ok(answered, `${name}: answered before the server`)
+      const given = await asked
+      const project = to === 'this machine' ? { id: 'github:acme/web', server: undefined } : { id: 'github:acme/api', server: ATTIC.id }
+      if (request === 'tasks.load') {
+        assert.ok('kind' in given && given.kind === 'ready', name)
+        assert.deepEqual({ id: given.project.id, server: given.project.server?.id }, project, name)
+      } else {
+        assert.ok('projectId' in given, name)
+        assert.deepEqual({ id: given.projectId, server: given.server }, project, name)
+      }
+      off.fail(OFF)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      assert.deepEqual(worker.logs, [], name)
+    }
+  }
+})
+
+test('a paired server that is slow to answer is asked once while the selection stays, also while Orca names no focused workspace', async () => {
+  const { create: off, answer: held } = slowCreate()
+  let pauses = 0
+  const pause = () => new Promise<void>((resolve) => setTimeout(() => resolve(void pauses++), 1))
+  const { worker, calls } = await start(pairedWith(STUDIO), {
+    servers: { [STUDIO.id]: { ...STUDIO_ORCA, 'orca worktree list': held } },
+    focused: () => (pauses % 2 === 0 ? 's1::/srv/web' : null),
+    pause
+  })
+  const asked = worker.request('project.active', {})
+  await until(() => pauses > 4)
+  off.fail(OFF)
+  const given = await asked
+  assert.ok('kind' in given && given.kind === 'outage')
+  assert.deepEqual(commandsRun(calls), ['orca worktree list', 'orca worktree ps', 'orca environment list', `orca worktree list @${STUDIO.id}`])
 })
 
 test("a server lost once its worktrees were read, or while its tracker is asked, is an outage, and an error of the tracker there is not", async () => {
