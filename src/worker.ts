@@ -40,7 +40,6 @@ import {
   globalTemplates,
   listedFilter,
   machineKey,
-  NO_RUN_HERE_ON_SERVER,
   onMachine,
   projectProvider,
   projectSettings,
@@ -266,18 +265,21 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
   }
 
   /** What a launch on the machine `server` reads, whatever is selected in Orca: its projects and
-   *  worktrees, and the selected worktree, null while that one is on another machine. No other
-   *  paired server is asked, so one that is off holds no launch up. */
-  async function readForLaunch(server: string | null): Promise<MachineState & { selectedId: string | null }> {
+   *  worktrees, and the selected worktree. `selectedId` is null while that one isn't on that machine,
+   *  and `selectedElsewhere` then tells it from none selected. No other paired server is asked, so
+   *  one that is off holds no launch up. */
+  async function readForLaunch(server: string | null): Promise<MachineState & { selectedId: string | null; selectedElsewhere: boolean }> {
     if (server === null) {
       const state = await readMachine(THIS_MACHINE)
-      return { ...state, selectedId: findActiveWorktreeId(state.statuses) }
+      const selectedId = findActiveWorktreeId(state.statuses)
+      return { ...state, selectedId, selectedElsewhere: selectedId === null && (await focusedWorkspaceId()) !== null }
     }
     // As `readSelection` finds it: the server's own active worktree says nothing here, and the
     // focused workspace counts only while no worktree of this machine is active.
     const [state, here, focused] = await Promise.all([readMachine(server), runOn(THIS_MACHINE)('orca', WORKTREE_PS_ARGS), focusedWorkspaceId()])
     const isHere = findActiveWorktreeId(parseWorktreePs(here)) !== null
-    return { ...state, selectedId: isHere ? null : (findWorktree(state.worktrees, focused)?.id ?? null) }
+    const selectedId = isHere ? null : (findWorktree(state.worktrees, focused)?.id ?? null)
+    return { ...state, selectedId, selectedElsewhere: selectedId === null && (isHere || focused !== null) }
   }
 
   /** The agents Orca can start in the project host setup of the worktree `worktreeId`, read each
@@ -544,10 +546,9 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     }
   }
 
-  /** Runs a Run here of the task, or joins the one of the same task still running, so two presses
-   *  launch one agent. */
+  /** Runs a Run here of the task, or joins the one of the same task on the same machine still
+   *  running, so two presses launch one agent. */
   function runHere(launch: RunHereRequest): Promise<ActionResult> {
-    if (launch.server !== undefined) return Promise.resolve({ ok: false, message: NO_RUN_HERE_ON_SERVER })
     const id = taskOnMachine(launch, launch.task.key)
     const running = runningHere.get(id)
     if (running) return running
@@ -556,15 +557,17 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
     return ran
   }
 
-  /** Reads Orca and the settings, then launches the agent in the worktree the task's card showed as
-   *  its destination once `runHereDestination` and `runHereLaunch` find nothing in the way, and
-   *  shows it (`showLaunched`). Orca answers the launch in under a second, so this waits for it. */
-  async function checkAndLaunch(id: string, { projectId, task, templateId, agent: choice, taskWorktreeId }: RunHereRequest): Promise<ActionResult> {
+  /** Reads Orca, on the machine the launch names, and the settings, then launches the agent in the
+   *  worktree the task's card showed as its destination once `runHereDestination` and
+   *  `runHereLaunch` find nothing in the way. On this machine it then shows the agent
+   *  (`showLaunched`); on a paired server it shows nothing, since those commands move the server's
+   *  own window and not this one. Orca answers the launch in under a second, so this waits for it. */
+  async function checkAndLaunch(id: string, { projectId, server, task, templateId, agent: choice, taskWorktreeId }: RunHereRequest): Promise<ActionResult> {
     try {
       // The task is about to have a task worktree. The other way round needs no check: a Run here
       // creates nothing a Start would collide with.
       if (creating.has(id) || checking.has(id)) return { ok: false, message: `${task.key} is being started. Wait for its worktree.` }
-      const [state, stored] = await Promise.all([readForLaunch(THIS_MACHINE), readStoredSettings()])
+      const [state, stored] = await Promise.all([readForLaunch(server ?? THIS_MACHINE), readStoredSettings()])
       const { run } = state
       const where = runHereDestination({ projectId, task, taskWorktreeId, ...state })
       if (!where.ok) return where
@@ -584,16 +587,17 @@ export function activateWith(orca: OrcaWorkerApi, { run: runCli, now, workerUrl,
       })
       if (!launch.ok) return launch
       const terminal = launchedTerminal(await run('orca', launch.args))
-      await showLaunched(run, task.key, terminal, where.destination.worktreeId)
+      if (server === undefined) await showLaunched(run, task.key, terminal, where.destination.worktreeId)
       return { ok: true }
     } catch (error) {
       return { ok: false, message: messageOf(error) }
     }
   }
 
-  /** Shows the agent a Run here launched: its terminal's tab, or its worktree when the launch named
-   *  no terminal. The launch passes no `--focus` (issue #210). The agent runs by now, so a failure
-   *  is logged, not answered: an error on the card would invite a second press and a second agent. */
+  /** Shows the agent a Run here launched on this machine: its terminal's tab, or its worktree when
+   *  the launch named no terminal. The launch passes no `--focus` (issue #210). The agent runs by
+   *  now, so a failure is logged, not answered: an error on the card would invite a second press and
+   *  a second agent. */
   async function showLaunched(run: RunCli, taskKey: string, terminal: string | null, worktreeId: string): Promise<void> {
     try {
       checkOrcaAnswer(await run('orca', terminal !== null ? terminalSwitchArgs(terminal) : worktreeActivateArgs(worktreeId)))

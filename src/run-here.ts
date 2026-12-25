@@ -14,8 +14,11 @@ export type RunHereWhere = {
   projects: ProjectRef[]
   worktrees: OrcaWorktree[]
   statuses: OrcaWorktreeStatus[]
-  /** The id of the worktree selected in Orca, null when none is. */
+  /** The id of the worktree selected in Orca, null when none is on the machine of the launch. */
   selectedId: string | null
+  /** Whether something is selected in Orca that the machine of the launch doesn't list as selected,
+   *  such as a worktree on another machine; `selectedId` is then null. */
+  selectedElsewhere: boolean
 }
 
 /** The worktree a Run here launches in, of `project`, and its current branch, '' when it has none. */
@@ -24,10 +27,10 @@ export type RunHereDestination = { project: ProjectRef; worktreeId: string; bran
 /** The worktree a Run here of `task` launches in, the one its card showed as its destination, or
  *  why there is none. A started task runs in its task worktree, whichever worktree is selected; a
  *  card that showed one refuses when Orca no longer links it to the task. A task that has not been
- *  started runs in the worktree selected in Orca, which must be one of `projectId`; a card that
- *  showed none refuses when the task has been started since. It never falls back from one
- *  destination to the other. */
-export function runHereDestination({ projectId, task, taskWorktreeId, projects, worktrees, statuses, selectedId }: RunHereWhere): { ok: true; destination: RunHereDestination } | { ok: false; message: string } {
+ *  started runs in the worktree selected in Orca, which must be one of `projectId` on the machine
+ *  of the launch; a card that showed none refuses when the task has been started since. It never
+ *  falls back from one destination to the other. */
+export function runHereDestination({ projectId, task, taskWorktreeId, projects, worktrees, statuses, selectedId, selectedElsewhere }: RunHereWhere): { ok: true; destination: RunHereDestination } | { ok: false; message: string } {
   const project = projects.find((candidate) => candidate.id === projectId)
   if (!project) return { ok: false, message: `Orca has no project "${projectId}".` }
   const branchOf = (worktreeId: string) => statuses.find((row) => row.worktreeId === worktreeId)?.branch ?? ''
@@ -37,6 +40,9 @@ export function runHereDestination({ projectId, task, taskWorktreeId, projects, 
     const shownName = findWorktree(worktrees, taskWorktreeId)?.name ?? ''
     const message = shownName !== '' ? `${shownName} is no longer ${task.key}'s task worktree.` : `${task.key}'s task worktree is gone.`
     return { ok: false, message: `${message} Reload the tasks.` }
+  }
+  if (selectedElsewhere) {
+    return { ok: false, message: `The worktree selected in Orca isn't one of ${project.name} on the machine this list is from. Select a worktree of ${project.name} there to run ${task.key} here.` }
   }
   if (selectedId === null) return { ok: false, message: `No worktree is selected in Orca. Select a worktree of ${project.name} to run ${task.key} here.` }
   const worktree = findWorktree(worktrees, selectedId)
@@ -62,7 +68,8 @@ export type RunHere = {
 /** The `orca agent launch` of a Run here of `task` in `destination`, or why there is none: the
  *  template is gone, which says first, since the agent may be the template's, the agent doesn't
  *  resolve, or the prompt is over the limit. `{{branch}}` is the destination's current branch, only
- *  as text. The worker shows the new agent after the launch, which passes no `--focus` (issue #210). */
+ *  as text. The launch passes no `--focus` (issue #210): on this machine the worker shows the new
+ *  agent after it. */
 export function runHereLaunch({ destination, task, agent, template, keys }: RunHere): { ok: true; args: string[] } | { ok: false; message: string } {
   if (!template) return { ok: false, message: TEMPLATE_GONE }
   if (!agent.ok) return agent

@@ -232,7 +232,8 @@ export type AgentLaunch = AgentLaunchFlags & { worktreeId: string; prompt: strin
  *  model and effort when given (`agentFlags`), and the prompt. Orca answers at once: it doesn't
  *  wait for the agent. Without `--focus`: with it, Orca refuses an OpenCode launch with
  *  `agent_launch_pane_already_live`, though it opens the tab, without the prompt (issue #210). So
- *  the caller shows the new tab itself, with `terminalSwitchArgs` and `launchedTerminal`. */
+ *  the caller shows the new tab itself, with `terminalSwitchArgs` and `launchedTerminal`, except on
+ *  a paired server, where that would move the server's own window. */
 export function agentLaunchArgs({ worktreeId, agent, model, effort, prompt }: AgentLaunch): string[] {
   return ['agent', 'launch', ...agentFlags({ agent, model, effort }), '--worktree', `id:${worktreeId}`, '--prompt', prompt, '--json']
 }

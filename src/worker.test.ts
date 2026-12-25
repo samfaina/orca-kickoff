@@ -2689,13 +2689,6 @@ test("a server's project reads Jira and Linear through the server's Orca, and Ji
   assert.deepEqual(await lists(twg, {}, { 'twg jira workitem': JSON.stringify(issue) }), { keys: ['WEB-1'], trackerCommands: ['twg jira workitem'] })
 })
 
-test("a Run here of a server's project launches nothing, on either machine, and says so", async () => {
-  const { worker, calls } = await start(pairedWith(STUDIO), { servers: { [STUDIO.id]: STUDIO_ORCA }, focused: () => 's1::/srv/web' })
-  const refused = { ok: false, message: "Kickoff can't run tasks here on a paired server yet." }
-  assert.deepEqual(await worker.request('task.runHere', { ...startWeb42, server: STUDIO.id, taskWorktreeId: null }), refused)
-  assert.deepEqual(calls, [])
-})
-
 const issue7: Task = { ...issue42, key: '#7', url: 'https://github.com/acme/web/issues/7' }
 
 /** A Start of #7, not started on either machine, on the copy of web on studio. */
@@ -2932,4 +2925,135 @@ test('the same server paired twice, so two have the selected worktree, gives the
   answerAttic(STUDIO_ORCA['orca worktree list'])
   await new Promise<void>((resolve) => setImmediate(resolve))
   assert.deepEqual(await worker.request('project.active', {}), active)
+})
+
+/** Studio's Orca with #42's task worktree on its own branch, in the setup `setup-wsl`, and each
+ *  launch answered as Orca answers a paired machine's. */
+const STUDIO_RUNS = {
+  ...STUDIO_ORCA,
+  'orca worktree list': wrap({
+    worktrees: [
+      { id: 's1::/srv/web', projectId: 'github:acme/web', hostId: 'local', projectHostSetupId: 'setup-studio', displayName: 'web', isArchived: false, isMainWorktree: true, linkedIssue: null, linkedItems: [] },
+      { id: 's1::/srv/web-42', projectId: 'github:acme/web', hostId: 'local', projectHostSetupId: 'setup-wsl', displayName: 'studio-42', isArchived: false, linkedIssue: 42 },
+      { id: 's2::/srv/api', projectId: 'github:acme/api', hostId: 'local', projectHostSetupId: 'setup-api', displayName: 'api', isArchived: false, isMainWorktree: true, linkedIssue: null, linkedItems: [] }
+    ]
+  }),
+  'orca worktree ps': wrap({
+    worktrees: [
+      { worktreeId: 's1::/srv/web', isActive: false, branch: 'refs/heads/someone/spike', agents: [] },
+      { worktreeId: 's1::/srv/web-42', isActive: false, branch: 'refs/heads/feature/42', agents: [] },
+      { worktreeId: 's2::/srv/api', isActive: true, branch: 'refs/heads/main', agents: [] }
+    ]
+  }),
+  'orca agent installed': installedAgents('codex'),
+  'orca agent models': CLAUDE_MODELS,
+  'orca agent launch': LAUNCHED
+}
+
+/** A Run here of #7, not started on either machine, on the copy of web on studio. */
+const runWeb7OnStudio = { ...runWeb42, task: issue7, server: STUDIO.id }
+
+test("a Run here of a server's project launches the agent there, in the worktree selected on it or in the task's own, and shows no terminal or worktree", async () => {
+  const claude = { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }
+  const cases = [
+    { request: { ...runWeb7OnStudio, agent: claude }, worktree: 'id:s1::/srv/web', prompt: '/ship-tickets #7 on someone/spike in acme/web' },
+    { request: { ...runWeb42, server: STUDIO.id, taskWorktreeId: 's1::/srv/web-42', agent: claude }, worktree: 'id:s1::/srv/web-42', prompt: '/ship-tickets #42 on feature/42 in acme/web' }
+  ]
+  // A launch on the chat surface names no terminal: the worktree isn't activated either.
+  for (const answer of [LAUNCHED, wrap({ outcome: { kind: 'structured' } })]) {
+    for (const { request, worktree, prompt } of cases) {
+      const servers = { [STUDIO.id]: { ...STUDIO_RUNS, 'orca agent launch': answer } }
+      const { worker, calls } = await start(pairedWith(STUDIO), { servers, storage: shipTemplate(), focused: () => 's1::/srv/web' })
+      assert.deepEqual(await worker.request('task.runHere', request), { ok: true })
+      assert.deepEqual(launches(calls).map((call) => call.args), [
+        ['agent', 'launch', '--agent', 'claude', '--model', 'claude-opus-5-5', '--effort', 'high', '--worktree', worktree, '--prompt', prompt, '--json', '--environment', STUDIO.id]
+      ])
+      assert.deepEqual(agentChecks(calls), [['agent', 'installed', '--worktree', worktree, '--json', '--environment', STUDIO.id]])
+      // On this machine it only asks what is selected; on the server, nothing that shows a terminal or a worktree.
+      const run = commandsRun(calls)
+      assert.deepEqual(run.filter((command) => !command.includes('@')), ['orca worktree ps'])
+      assert.deepEqual(
+        run.filter((command) => command.includes('@')),
+        ['orca project list', 'orca worktree list', 'orca worktree ps', 'orca agent installed', 'orca agent models', 'orca agent launch'].map((command) => `${command} @${STUDIO.id}`)
+      )
+      assert.deepEqual(worker.logs, [])
+    }
+  }
+})
+
+test('a Run here of a task not started launches nothing, on any machine, when the selection has changed to another project or machine since the list loaded, and says why', async () => {
+  const elsewhere = (key: string) => ({ ok: false, message: `The worktree selected in Orca isn't one of web on the machine this list is from. Select a worktree of web there to run ${key} here.` })
+  const launched = { 'orca agent launch': LAUNCHED }
+  const onServer = { ...pairedWith(ATTIC, STUDIO), ...launched }
+  // A local worktree is active: Orca's window can still give the server's as the focused one.
+  const here = { ...onServer, 'orca worktree ps': ORCA_OK['orca worktree ps'] }
+  const web42 = { ...runWeb42, taskWorktreeId: null }
+  const cases: [string, typeof runWeb42 & { server?: string }, Record<string, Answer>, string | null, { ok: boolean; message: string }][] = [
+    ['from a server to this machine', runWeb7OnStudio, here, 's1::/srv/web', elsewhere('#7')],
+    ['from a server to another', runWeb7OnStudio, onServer, 'a1::/srv/web', elsewhere('#7')],
+    ['from this machine to a server', web42, onServer, 's1::/srv/web', elsewhere('#42')],
+    ['to another project of the server', runWeb7OnStudio, onServer, 's2::/srv/api', { ok: false, message: "The worktree selected in Orca isn't one of web. Select a worktree of web to run #7 here." }],
+    // The server's own window has a worktree selected, which says nothing here.
+    ['to none', runWeb7OnStudio, onServer, null, { ok: false, message: 'No worktree is selected in Orca. Select a worktree of web to run #7 here.' }]
+  ]
+  for (const [name, request, answers, focused, refused] of cases) {
+    const { worker, calls } = await start(answers, { servers: { [ATTIC.id]: STUDIO_RUNS, [STUDIO.id]: STUDIO_RUNS }, storage: shipTemplate(), focused: () => focused })
+    assert.deepEqual(await worker.request('task.runHere', request), refused, name)
+    assert.equal(launches(calls).length, 0, name)
+    // The other server isn't asked: one that is off would hold the answer up.
+    assert.ok(calls.every((call) => serverOf(call.args) !== ATTIC.id), name)
+  }
+})
+
+test("a second Run here on a server joins the first, and leaves the same task free to run here on this machine", async () => {
+  const there = slowCreate()
+  const here = slowCreate()
+  const servers = { [STUDIO.id]: { ...STUDIO_RUNS, 'orca agent launch': there.answer } }
+  // A local worktree is selected, so the server's copy of the task runs in its own task worktree.
+  const { worker, calls } = await start({ ...ORCA_OK, 'orca agent launch': here.answer, 'orca terminal switch': SWITCHED }, { servers, storage: shipTemplate() })
+  const web42OnStudio = { ...runWeb42, server: STUDIO.id, taskWorktreeId: 's1::/srv/web-42', agent: { agent: 'codex' } }
+  const first = worker.request('task.runHere', web42OnStudio)
+  const second = worker.request('task.runHere', web42OnStudio)
+  await until(() => launches(calls).length > 0)
+  const onThisMachine = worker.request('task.runHere', runWeb42)
+  await until(() => launches(calls).length > 1)
+  assert.deepEqual(launches(calls).map((call) => serverOf(call.args)), [STUDIO.id, null])
+
+  here.create.finish(LAUNCHED)
+  assert.deepEqual(await onThisMachine, { ok: true })
+  there.create.finish(LAUNCHED)
+  assert.deepEqual(await Promise.all([first, second]), [{ ok: true }, { ok: true }])
+  assert.equal(launches(calls).length, 2)
+  // Only the local one shows its agent.
+  assert.deepEqual(switches(calls).map((call) => serverOf(call.args)), [null])
+})
+
+test("a Run here on a server is refused while the task's Start runs there, not while it runs on this machine", async () => {
+  const slow = slowCreate()
+  const create = { 'orca worktree create': slow.answer }
+  const codex = { agent: 'codex' }
+  const start7 = { ...startWeb42, task: issue7, templateId: 't-ship', agent: codex }
+  const cases = [
+    { startOf7: { ...start7, server: STUDIO.id }, answer: { ok: false, message: '#7 is being started. Wait for its worktree.' }, launched: 0 },
+    { startOf7: start7, answer: { ok: true }, launched: 1 }
+  ]
+  for (const { startOf7, answer, launched } of cases) {
+    const servers = { [STUDIO.id]: { ...STUDIO_RUNS, ...create } }
+    const { worker, calls } = await start({ ...pairedWith(STUDIO), ...create }, { servers, storage: shipTemplate(), focused: () => 's1::/srv/web' })
+    assert.deepEqual(await worker.request('task.start', startOf7), { ok: true, underWay: true })
+    assert.deepEqual(await worker.request('task.runHere', { ...runWeb7OnStudio, agent: codex }), answer)
+    assert.equal(launches(calls).length, launched)
+  }
+})
+
+test("a Run here on a server with an agent the server doesn't have launches nothing, and says why as on this machine", async () => {
+  // This machine's Orca has Claude; studio's has none but Codex.
+  const codexOnly = wrap({ agents: [{ id: 'codex', name: 'Codex', default: true }] })
+  const servers = { [STUDIO.id]: { ...STUDIO_RUNS, 'orca agent installed': codexOnly } }
+  const { worker, calls } = await start({ ...pairedWith(STUDIO), 'orca agent launch': LAUNCHED }, { servers, storage: shipWith('claude'), focused: () => 's1::/srv/web' })
+  assert.deepEqual(await worker.request('task.runHere', runWeb7OnStudio), {
+    ok: false,
+    message: "claude isn't available in Orca: choose another agent on the task's card or in the prompt template."
+  })
+  assert.equal(launches(calls).length, 0)
 })

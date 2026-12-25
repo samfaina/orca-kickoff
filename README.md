@@ -113,7 +113,7 @@ A Run here:
 1. checks that the worktree the card showed is still where the task runs: for a started task, that the worktree is still its task worktree; otherwise, that a worktree is selected, that it belongs to the listed project, and that the task has not been started since. A check that fails launches nothing and says why, and when the card no longer matches Orca, asks you to reload the tasks: a Run here never falls back to the other worktree;
 2. checks that the agent chosen for the task gives an agent, where that worktree is set up;
 3. fills the prompt from the chosen template, with `{{branch}}` that worktree's current branch, only as text;
-4. launches the agent chosen for the task there, in a new tab that Orca shows, and that worktree becomes the selected one. An agent already running there keeps running beside it.
+4. launches the agent chosen for the task there, in a new tab that Orca shows, and that worktree becomes the selected one (not on a [paired server](#projects-on-a-paired-server)). An agent already running there keeps running beside it.
 
 The template and the agent choice start as on any card: the ones you chose on it while the panel is open, else the default template and that template's agent choice. Kickoff doesn't remember which template a Start or a Run here used.
 
@@ -124,7 +124,7 @@ While it runs, the card says *Running … here*. A failure shows on the card, as
 When Orca is connected to a paired server, another machine's Orca, Kickoff also works with the projects on it. Select one of the server's worktrees in Orca's sidebar: the panel lists that project's tasks, with the server's name in a pill beside the project's. You don't need a checkout of the repository on this machine, nor Kickoff on the server.
 
 - **Start** creates the worktree, its branch and its agent on the server, where the worktree you selected there is set up, and links it to the task. The agents, models and efforts offered are the server's. The new worktree appears in Orca's sidebar: select it there to go to it, since Orca can't bring a server's worktree to the front from a panel. So the card shows its name as text, not as a link.
-- **Run here** doesn't work on a paired server yet.
+- **Run here** launches the agent on the server: in the task's worktree there once it is started, otherwise in the worktree you selected on the server. Kickoff doesn't go to the new agent, and the selected worktree stays as it was: the agent appears in Orca's sidebar.
 - **Logins**: `gh` and `twg` run on this machine, with its login. Jira and Linear through Orca use the server's connection. Project settings still offer this machine's Jira sites and Linear workspaces, teams and projects.
 - **Settings** are kept on each machine: the ones used are this machine's, and the server's own Kickoff, if it has one, doesn't see them. A repository on GitHub that is on both machines uses the same Project settings here for both copies.
 - **The same task can be started once on each machine.** The panel shows a task as started only by the worktrees of the machine it lists, so it doesn't say that the task is already started on another.
