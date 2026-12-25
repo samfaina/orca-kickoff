@@ -80,6 +80,7 @@ import {
   orcaSettingsOf,
   ORCA_DEFAULT,
   orcaDefaultAgent,
+  outageMessage,
   projectFilters,
   projectProvider,
   projectSettings,
@@ -104,6 +105,7 @@ import {
   type AvailableAgent,
   type LaunchRequest,
   type ModelsResult,
+  type Outage,
   type ProjectChanges,
   type ProjectOnMachine,
   type ProjectSettings,
@@ -111,6 +113,7 @@ import {
   type ProviderConfigs,
   type PromptTemplate,
   type ProviderId,
+  type ServerOutage,
   type StartEnded,
   type StartResult,
   type Task,
@@ -153,6 +156,10 @@ const LINEAR_CHOICES_TIMEOUT_MS = 45_000
 const CONFIRM_DELETE_MS = 4_000
 /** How often the panel asks for the active project while it is visible. */
 const POLL_MS = 3_000
+/** How many of those checks find the server of an outage answering before the list is asked for
+ *  again, after the first one that does: an outage only a load finds, such as an Orca too old for
+ *  the tracker's command, would otherwise reload the list on every check. */
+const CHECKS_PER_RETRY = 10
 /** Orca detects the agent of a new worktree a few seconds after its create ends, so the panel
  *  reads the worktrees once more after this pause. */
 const AGENT_CHECK_MS = 5_000
@@ -334,7 +341,13 @@ type TemplateDraft = {
   confirmingDelete: boolean
 }
 
-const list = atom<TaskList | null>(null)
+/** A ready list as the panel keeps it. `outages`: why its paired server doesn't answer now, while the
+ *  tasks loaded before stay in view with Start and Run here off. */
+type ReadyTaskList = Extract<TaskList, { kind: 'ready' }> & { outages?: ServerOutage[] }
+
+type ShownList = Exclude<TaskList, { kind: 'ready' }> | ReadyTaskList
+
+const list = atom<ShownList | null>(null)
 const loading = atom(false)
 /** The Project settings of the listed project, as the person sees them. */
 const shownSettings = atom<ShownSettings | null>(null)
@@ -629,6 +642,9 @@ let generation = 0
  *  poll measures against the list instead: before the first poll, and after every load the poll
  *  didn't ask for. */
 let lastPolledProject: string | null | undefined
+
+/** How many polls in a row found the server of the outage shown answering. */
+let answeredPolls = 0
 
 /** Rises with each change of the tracker settings, the ones that change what the list loads. */
 let trackerSettingsVersion = 0
@@ -1578,8 +1594,20 @@ async function load(reason: 'poll' | 'other' = 'other'): Promise<void> {
   const shownSearch = read(trackerSearch)
   if (shownSearch !== null) return searchTracker(shownSearch.query, reason)
   const mine = startLoading()
-  const { answer, askedAt, worktreesAskedAt, savedTrackerSettings } = await askTasks({})
-  if (mine !== generation) return
+  const asked = await askTasks({})
+  if (mine === generation) await showAnswer(asked, reason, mine)
+}
+
+/** The list as it is with the outage `answer`: its tasks stay when they are of the project of the
+ *  outage, on that server. null when there are none to keep, or they aren't known to be of it. */
+function keptList(answer: Outage): ReadyTaskList | null {
+  const current = read(list)
+  if (current?.kind !== 'ready' || !answer.project || !isSameProject(onMachine(current.project), onMachine(answer.project))) return null
+  return { ...current, outages: answer.outages }
+}
+
+/** Shows what the worker answered to the load `mine`, or, for an outage, to a poll. */
+async function showAnswer({ answer, askedAt, worktreesAskedAt, savedTrackerSettings }: AskedTasks, reason: 'poll' | 'other', mine: number): Promise<void> {
   // A change of active project drops the Prompt templates view's draft and the filter editor's. An answer
   // that names no project because the worker didn't answer says nothing about it.
   const answered = answer.kind === 'no-project' ? null : answer.project ? machineKey(onMachine(answer.project)) : undefined
@@ -1607,18 +1635,25 @@ async function load(reason: 'poll' | 'other' = 'other'): Promise<void> {
     if (mine !== generation) return
     showMachine(answer.project.server?.id)
     // The cards offer the agents of the setups they launch in, and a load after the poll saw the
-    // active project change may find the selected worktree in another setup.
-    void loadAgents()
+    // active project change may find the selected worktree in another setup. A server that doesn't
+    // answer can't say them: the load that finds it back asks.
+    if (answer.kind !== 'outage') void loadAgents()
   }
-  if (read(shownSettings)?.provider === 'jira-orca') void loadJiraSites()
+  if (answer.kind !== 'outage' && read(shownSettings)?.provider === 'jira-orca') void loadJiraSites()
   if (reason !== 'poll') lastPolledProject = undefined
-  // Only a ready list reports the Starts under way.
+  if (answer.kind !== 'outage') answeredPolls = 0
+  const kept = answer.kind === 'outage' ? keptList(answer) : null
+  // Only a ready list reports the Starts under way; one kept in an outage keeps them.
   if (answer.kind === 'ready') showStarting(onMachine(answer.project), answer.starting, askedAt)
-  else set(starting, {})
+  else if (!kept) set(starting, {})
   if (answer.kind === 'ready' && answer.worktrees) agentsReported(onMachine(answer.project), answer.worktrees)
-  worktreesShownAt = worktreesAskedAt
+  if (!kept) {
+    worktreesShownAt = worktreesAskedAt
+    // An outage the poll found can end the list a tracker search narrowed.
+    set(trackerSearch, null)
+  }
   if (savedTrackerSettings !== null) listedTrackerSettingsVersion = savedTrackerSettings
-  set(list, answer)
+  set(list, kept ?? answer)
   set(loading, false)
   // Project settings may open by itself with this answer: only one that names a project.
   const named = 'project' in answer && answer.project !== null
@@ -1638,17 +1673,27 @@ async function load(reason: 'poll' | 'other' = 'other'): Promise<void> {
  *  in place of the loaded list, which stays as it is. The same tracker search run again keeps its
  *  results while it loads, as a reload keeps the list. A blank query asks nothing. An answer for
  *  another project, tracker or filter means the list the tracker search narrowed is gone: the
- *  tracker search ends and the list is loaded again. */
+ *  tracker search ends and the list is loaded again. An outage of the list's own server keeps both
+ *  the list and the results found before. */
 async function searchTracker(query: string, reason: 'poll' | 'other' = 'other'): Promise<void> {
   if (query === '' || read(list)?.kind !== 'ready') return
   const mine = startLoading()
   const before = read(trackerSearch)
   if (before?.query !== query || before.kind !== 'ready') set(trackerSearch, { query, kind: 'loading' })
-  const { answer, askedAt, worktreesAskedAt } = await askTasks({ query })
+  const asked = await askTasks({ query })
+  const { answer, askedAt, worktreesAskedAt } = asked
   if (mine !== generation) return
   if (reason !== 'poll') lastPolledProject = undefined
   const current = read(list)
   if (current?.kind !== 'ready') return
+  if (answer.kind === 'outage') {
+    const kept = keptList(answer)
+    if (!kept) return showAnswer(asked, reason, mine)
+    set(list, kept)
+    if (read(trackerSearch)?.kind !== 'ready') set(trackerSearch, { query, kind: 'error', message: outageText(answer.outages) })
+    set(loading, false)
+    return
+  }
   if (answer.kind === 'error' && isErrorOf(answer, current)) {
     set(trackerSearch, { query, kind: 'error', message: answer.message })
     set(loading, false)
@@ -1658,10 +1703,13 @@ async function searchTracker(query: string, reason: 'poll' | 'other' = 'other'):
     set(trackerSearch, null)
     return load()
   }
+  // An outage left the agents as they were before it, or unread.
+  if (current.outages) void loadAgents()
+  answeredPolls = 0
   showStarting(onMachine(answer.project), answer.starting, askedAt)
   if (answer.worktrees) agentsReported(onMachine(answer.project), answer.worktrees)
   worktreesShownAt = worktreesAskedAt
-  set(list, { ...current, worktrees: answer.worktrees, worktreesError: answer.worktreesError, warning: answer.warning })
+  set(list, { ...current, worktrees: answer.worktrees, worktreesError: answer.worktreesError, warning: answer.warning, outages: undefined })
   set(trackerSearch, { query, kind: 'ready', tasks: answer.tasks, nextCursor: answer.nextCursor, truncated: answer.truncated, queryCount: answer.queryCount })
   set(loading, false)
   // Its cards may need models the list's didn't.
@@ -1678,13 +1726,14 @@ function startLoading(): number {
   return mine
 }
 
+/** A first page as `askTasks` got it. */
+type AskedTasks = { answer: TaskList; askedAt: number; worktreesAskedAt: number; savedTrackerSettings: number | null }
+
 /** Saves pending settings, then asks the worker for a first page, with when the Starts under way
  *  and the worktrees were asked for. A failed save, which asks the worker nothing, and a worker
  *  that doesn't answer give an error that names no project. `savedTrackerSettings` is the
  *  `trackerSettingsVersion` the request asked with, or null when the save failed. */
-async function askTasks(
-  input: { query?: string }
-): Promise<{ answer: TaskList; askedAt: number; worktreesAskedAt: number; savedTrackerSettings: number | null }> {
+async function askTasks(input: { query?: string }): Promise<AskedTasks> {
   // A change made while the save is under way isn't in it.
   const version = trackerSettingsVersion
   try {
@@ -1769,6 +1818,12 @@ async function loadMore(): Promise<void> {
   set(loadingMore, false)
   if (answer.kind === 'error' && isErrorOf(answer, shown)) {
     set(moreError, answer.message)
+    return
+  }
+  const kept = answer.kind === 'outage' ? keptList(answer) : null
+  if (answer.kind === 'outage' && kept) {
+    set(list, kept)
+    set(moreError, outageText(answer.outages))
     return
   }
   if (!isSameList(answer, shown)) {
@@ -2079,6 +2134,15 @@ function listedProject(): ProjectRef | null {
   return current && 'project' in current ? current.project : null
 }
 
+/** The outages the panel shows, in place of the list or over the one it keeps, or null. */
+function shownOutages(): ServerOutage[] | null {
+  const current = read(list)
+  return current?.kind === 'outage' || current?.kind === 'ready' ? (current.outages ?? null) : null
+}
+
+/** Several outages as one text. */
+const outageText = (outages: readonly ServerOutage[]) => outages.map((outage) => outageMessage(outage)).join(' ')
+
 /** The listed project by `machineKey`, null when no project is selected, or undefined when the list
  *  says neither. */
 function listedProjectKey(): string | null | undefined {
@@ -2131,12 +2195,25 @@ export function setup(ctx: PanelContext): void {
   // Closing the panel drops the Prompt templates view's draft and the filter editor's.
   ctx.subscriptions.push({ dispose: closeTemplate })
   ctx.subscriptions.push({ dispose: closeFilter })
+  answeredPolls = 0
   let polling = false
   const poll = async () => {
     if (polling || read(loading) || !read(ctx.visible)) return
     polling = true
+    const mine = generation
     try {
       const answer = await plugin.request('project.active', {})
+      // A load asked for meanwhile knows better: a server that is off takes 12 s to say so, and the
+      // selection may have left it since.
+      if (mine !== generation) return
+      if ('kind' in answer && answer.kind === 'outage') {
+        answeredPolls = 0
+        lastPolledProject = undefined
+        // Project settings that opened by themselves for this project stay: they are kept here.
+        const settingUp = read(settingsChoice) === 'auto' && needsSettings(read(list)) && answer.project !== null && listedProjectKey() === machineKey(onMachine(answer.project))
+        if (!settingUp) await showAnswer({ answer, askedAt: 0, worktreesAskedAt: worktreesShownAt, savedTrackerSettings: null }, 'poll', mine)
+        return
+      }
       if (!('projectId' in answer)) return
       const { projectId, server, setup: selectedSetup } = answer
       const active = projectId === null ? null : machineKey({ projectId, server })
@@ -2145,6 +2222,9 @@ export function setup(ctx: PanelContext): void {
       if (before !== undefined && active !== before) {
         // The tracker search narrowed the other project's list.
         leaveTrackerSearch()
+        void load('poll')
+      } else if (shownOutages() !== null && answeredPolls++ % CHECKS_PER_RETRY === 0) {
+        // The server answers again. What it was asked for before, the list or the tracker search shown, is asked for again.
         void load('poll')
       } else {
         // Another worktree of the project may be selected now, in another setup: the cards of tasks
@@ -2204,7 +2284,7 @@ export default function Panel() {
 /** Whether Project settings opens by itself: the project has no tracker, or its load failed for a
  *  reason other than a filter's query, which opens the filter editor instead, or than a missing
  *  Jira project key or Linear team key, which the list asks for. */
-const needsSettings = (current: TaskList | null) =>
+const needsSettings = (current: ShownList | null) =>
   current?.kind === 'needs-config' || (current?.kind === 'error' && current.filterId === undefined && current.needsTrackerKey !== true)
 
 /** The panel's title, since its tab shows only its icon, and its actions. `gear` shows the buttons
@@ -3028,7 +3108,7 @@ function StartFields({ shown }: { shown: ShownSettings }) {
   )
 }
 
-function Body({ list }: { list: TaskList }) {
+function Body({ list }: { list: ShownList }) {
   switch (list.kind) {
     case 'no-project':
       return <EmptyState title="No project selected" description="Select a worktree in Orca to see its project's tasks." icon="folder" />
@@ -3047,9 +3127,41 @@ function Body({ list }: { list: TaskList }) {
           <LoadError message={list.message} />
         </>
       )
+    case 'outage':
+      return <OutageView project={list.project} outages={list.outages} />
     case 'ready':
-      return <ReadyList list={list} />
+      return list.outages && !isListOfFilterShown(list) ? <OutageView project={list.project} outages={list.outages} /> : <ReadyList list={list} />
   }
+}
+
+/** Whether `list` is of the tracker and the filter the filter row shows. In an outage another one
+ *  can be chosen while the list can't follow. */
+function isListOfFilterShown(list: ReadyTaskList): boolean {
+  const shown = read(shownSettings)
+  if (!shown || !isSameProject(shown, onMachine(list.project))) return true
+  return shown.provider === list.provider && trackerFilters(shown)?.shownFilterId === list.filterId
+}
+
+/** An outage with no tasks to keep: each server that didn't answer, with why, and a button that
+ *  tries again. The panel tries by itself too, once the server answers. */
+function OutageView({ project, outages }: { project: ProjectRef | null; outages: ServerOutage[] }) {
+  return (
+    <>
+      {project ? <FiltersSection projectId={project.id} /> : null}
+      <Callout tone="danger" title="Couldn't load tasks" icon="error">
+        <Stack gap="xs">
+          {outages.map((outage) => (
+            <Text key={outage.server.id}>{outageMessage(outage)}</Text>
+          ))}
+        </Stack>
+      </Callout>
+      <Row gap="none" align="center">
+        <Button key="try-again" icon="refresh" size="sm" variant="outline" disabled={read(loading)} onPress={() => void load()}>
+          Try again
+        </Button>
+      </Row>
+    </>
+  )
 }
 
 /** "Filters", open at first: a header as wide as the panel, as a Collapsible's, that opens and
@@ -3143,8 +3255,6 @@ function LoadError({ message }: { message: string }) {
   )
 }
 
-type ReadyTaskList = Extract<TaskList, { kind: 'ready' }>
-
 /** The tracker's name, as the panel says it. */
 const TRACKER_NAMES: Record<TrackerId, string> = { github: 'GitHub', jira: 'Jira', linear: 'Linear' }
 const trackerName = (tracker: TrackerId) => TRACKER_NAMES[tracker]
@@ -3152,6 +3262,10 @@ const trackerName = (tracker: TrackerId) => TRACKER_NAMES[tracker]
 /** How a tracker search on Linear matches: Kickoff passes the text whole as `--query`, and Linear
  *  matches it as one substring of the title or the description, never the identifier. */
 const LINEAR_SEARCH_HINT = 'Linear matches the words as one phrase of the title or description, not the task key.'
+
+/** Whether Start and Run here are off on every card: Orca's worktrees couldn't be read, or the list
+ *  is kept from before an outage. */
+const areLaunchesOff = (list: ReadyTaskList) => list.worktrees === null || list.outages !== undefined
 
 /** The warnings, "Filters" with the filter row, the field and its hints (on Linear also how a
  *  tracker search matches), and the tracker search's title, which
@@ -3171,7 +3285,15 @@ function ReadyList({ list }: { list: ReadyTaskList }) {
           <Text>{list.warning}</Text>
         </Callout>
       ) : null}
-      {list.worktrees === null ? (
+      {list.outages ? (
+        <Callout tone="warning" icon="warning">
+          <Stack gap="xs">
+            {list.outages.map((outage) => (
+              <Text key={outage.server.id}>{outageMessage(outage, ', so Start and Run here are off')}</Text>
+            ))}
+          </Stack>
+        </Callout>
+      ) : list.worktrees === null ? (
         <Callout tone="warning" icon="warning">
           <Text>{`Couldn't read Orca's worktrees, so Start and Run here are off. ${list.worktreesError ?? ''}`.trim()}</Text>
         </Callout>
@@ -3253,7 +3375,7 @@ function LoadedTasks({ list, words }: { list: ReadyTaskList; words: string }) {
           {`No loaded task matches "${words}".`}
         </Text>
       ) : (
-        tasks.map((task) => <TaskCard key={task.key} task={task} project={onMachine(list.project)} worktrees={list.worktrees} />)
+        tasks.map((task) => <TaskCard key={task.key} task={task} project={onMachine(list.project)} worktrees={list.worktrees} launchesOff={areLaunchesOff(list)} />)
       )}
       {list.nextCursor !== null ? <LoadMore count={list.tasks.length} /> : null}
       {list.truncated ? (
@@ -3295,7 +3417,7 @@ function SearchResults({ found, list, tracker }: { found: TrackerSearch; list: R
               {`No task in ${tracker} matches "${found.query}".`}
             </Text>
           ) : (
-            found.tasks.map((task) => <TaskCard key={task.key} task={task} project={onMachine(list.project)} worktrees={list.worktrees} />)
+            found.tasks.map((task) => <TaskCard key={task.key} task={task} project={onMachine(list.project)} worktrees={list.worktrees} launchesOff={areLaunchesOff(list)} />)
           )}
           {found.nextCursor !== null ? <LoadMore count={found.tasks.length} /> : null}
           {found.truncated ? (
@@ -3345,8 +3467,8 @@ function assigneeLine(task: Task): string | null {
  *  in the selected one. A started task's card, one with a task worktree, draws its border in the
  *  theme's accent; the worktree's row still says it is started, so the colour replaces nothing. On a
  *  paired server the worktree's name is no link, since Orca can't bring that worktree to the front
- *  here. */
-function TaskCard({ task, project, worktrees }: { task: Task; project: ProjectOnMachine; worktrees: Record<string, TaskWorktree> | null }) {
+ *  here. `launchesOff` turns Start and Run here off. */
+function TaskCard({ task, project, worktrees, launchesOff }: { task: Task; project: ProjectOnMachine; worktrees: Record<string, TaskWorktree> | null; launchesOff: boolean }) {
   const onServer = project.server !== undefined
   // Every GitHub task is open, so its status says nothing.
   const status = task.tracker !== 'github' ? task.status : null
@@ -3414,7 +3536,7 @@ function TaskCard({ task, project, worktrees }: { task: Task; project: ProjectOn
               variant="outline"
               label={`Run ${task.key} here`}
               tooltip={worktree ? `Run in ${worktree.name}` : 'Run here, in the selected worktree'}
-              disabled={worktrees === null}
+              disabled={launchesOff}
               onPress={() => void runTaskHere(task, worktree)}
             />
           </Box>
@@ -3426,7 +3548,7 @@ function TaskCard({ task, project, worktrees }: { task: Task; project: ProjectOn
                 variant="outline"
                 label={`Start ${task.key}`}
                 tooltip="Start in a new worktree"
-                disabled={worktrees === null}
+                disabled={launchesOff}
                 onPress={() => void startTask(task)}
               />
             </Box>

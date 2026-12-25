@@ -14,6 +14,7 @@ import {
   type JiraProviderId,
   type LinearChoicesResult,
   type ModelsResult,
+  type Outage,
   type ProjectRef,
   type ProviderId,
   type Task,
@@ -317,6 +318,16 @@ const TWG_LOGGED_OUT =
 const ORCA_MISSING =
   "Couldn't find the Orca CLI. It comes with Orca: reinstall or update Orca, and connect Jira in Orca's settings if you read Jira through Orca. Or set ORCA_CLI_COMMAND to the full path of the CLI."
 const ORCA_SLOW = "orca didn't answer in time."
+/** What the worker answers when the selected worktree is on neither server that answered: one is off,
+ *  the other's Orca is too old. */
+const SERVERS_OUT: Outage = {
+  kind: 'outage',
+  project: null,
+  outages: [
+    { server: { id: 'env-studio', name: 'studio.example.com:6768' }, cause: 'unreachable', reason: 'orca failed: Could not connect to the remote Orca runtime.' },
+    { server: { id: 'env-attic', name: 'attic' }, cause: 'server-too-old', reason: 'orca failed: The selected Orca server is too old for this client.' }
+  ]
+}
 /** What the worker answers when the second query of the filter "Board" is invalid. */
 const SECOND_JQL_INVALID = "Board: JQL query 2 failed: twg failed: The value 'WEB' does not exist for the field 'project'."
 
@@ -421,6 +432,14 @@ export default defineCheck({
         worktrees: { '#42': { worktreeId: 'wt-42', name: 'issue-42-add-dark-mode-to-settings', agent: 'claude', setup: SETUP } }
       })
     )
+  },
+  // Two paired servers that didn't answer, one of them too old, with a worktree selected that
+  // neither listed before: no tasks to keep, so the panel names both, says why, and has Try again.
+  'server-outage': {
+    requests: {
+      ...answers(SERVERS_OUT),
+      'project.active': SERVERS_OUT
+    }
   },
   // Two templates, the default one set to Claude · Opus 5.5 · High: each card shows the template
   // Select, Run here and Start, then its summary, closed, saying so. Opened, it shows the Agent,
